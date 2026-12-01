@@ -4,7 +4,6 @@ import { type Cache, MemoryCache, RedisCache } from "./core/cache";
 import { getKeyStatus, isExpired, type KeyStatus } from "./core/expiration";
 import {
 	extractKeyFromHeaders,
-	hasApiKey,
 	type KeyExtractionOptions,
 } from "./core/extract-key";
 import { generateKey } from "./core/generate";
@@ -43,25 +42,23 @@ export type VerifyResult = {
 	errorCode?: ApiKeyErrorCode;
 };
 
-interface CacheRecord {
-	id: string;
-	expiresAt: string | null;
-	revokedAt: string | null;
-	enabled: boolean;
-}
-
-function isValidCacheRecord(data: unknown): data is CacheRecord {
-	if (typeof data !== "object" || data === null) return false;
-	const record = data as Record<string, unknown>;
+// verify re-reads the stored record, so the cache only needs the key's id.
+// Entries written by older versions carry extra fields and still parse.
+function isValidCacheRecord(data: unknown): data is { id: string } {
 	return (
-		typeof record.id === "string" &&
-		(record.expiresAt === null || typeof record.expiresAt === "string") &&
-		(record.revokedAt === null || typeof record.revokedAt === "string") &&
-		typeof record.enabled === "boolean"
+		typeof data === "object" &&
+		data !== null &&
+		"id" in data &&
+		typeof data.id === "string"
 	);
 }
 
+type LogMethod = "findLogs" | "countLogs" | "deleteLogs" | "getLogStats";
+
 const BEARER_PREFIX_REGEX = /^bearer\s+/i;
+const DEFAULT_KEY_LENGTH = 32;
+/** Seven days. */
+const DEFAULT_REVOKED_KEY_TTL_SECONDS = 604_800;
 
 const STATUS_ERROR_CODES: Record<
 	Exclude<KeyStatus, "active">,
@@ -86,7 +83,8 @@ export class ApiKeyManager {
 	private readonly cacheTtl: number;
 	private readonly extractionOptions: KeyExtractionOptions;
 	private readonly revokedKeyTtl: number;
-	private readonly isRedisStorage: boolean;
+	/** Set only when keypal created the Redis store, which owns revoked-key expiry. */
+	private readonly redisStore?: RedisStore;
 	private readonly autoTrackUsage: boolean;
 	private readonly auditLogsEnabled: boolean;
 	private readonly defaultContext?: ActionContext;
@@ -98,14 +96,14 @@ export class ApiKeyManager {
 
 		this.config = {
 			prefix: config.prefix,
-			length: config.length ?? 32,
+			length: config.length ?? DEFAULT_KEY_LENGTH,
 			algorithm: config.algorithm ?? "sha256",
 			alphabet: config.alphabet,
 			salt,
 		};
 
-		this.revokedKeyTtl = config.revokedKeyTtl ?? 604_800;
-		this.isRedisStorage = config.storage === "redis";
+		this.revokedKeyTtl =
+			config.revokedKeyTtl ?? DEFAULT_REVOKED_KEY_TTL_SECONDS;
 		this.autoTrackUsage = config.autoTrackUsage ?? true;
 		this.auditLogsEnabled = config.auditLogs ?? false;
 		this.defaultContext = config.auditContext;
@@ -114,15 +112,11 @@ export class ApiKeyManager {
 			if (!config.redis) {
 				throw new Error('Redis client required when storage is "redis"');
 			}
-			try {
-				this.storage = new RedisStore({
-					// Config.redis is typed structurally; it is documented as an ioredis client.
-					client: config.redis as Redis,
-				});
-			} catch (error) {
-				logger.error("CRITICAL: Failed to initialize Redis storage:", error);
-				throw error;
-			}
+			this.redisStore = new RedisStore({
+				// Config.redis is typed structurally; it is documented as an ioredis client.
+				client: config.redis as Redis,
+			});
+			this.storage = this.redisStore;
 		} else if (config.storage && typeof config.storage === "object") {
 			this.storage = config.storage;
 		} else {
@@ -139,12 +133,7 @@ export class ApiKeyManager {
 			if (!config.redis) {
 				throw new Error("[keypal] Redis client required when cache is 'redis'");
 			}
-			try {
-				this.cache = new RedisCache(config.redis);
-			} catch (error) {
-				logger.error("CRITICAL: Failed to initialize Redis cache:", error);
-				throw error;
-			}
+			this.cache = new RedisCache(config.redis);
 		} else if (config.cache === true) {
 			this.cache = new MemoryCache();
 		} else if (config.cache && typeof config.cache === "object") {
@@ -191,13 +180,7 @@ export class ApiKeyManager {
 		headers: Record<string, string | undefined> | Headers,
 		options?: KeyExtractionOptions
 	): boolean {
-		const mergedOptions = {
-			headerNames: options?.headerNames ?? this.extractionOptions.headerNames,
-			extractBearer:
-				options?.extractBearer ?? this.extractionOptions.extractBearer,
-			prefix: options?.prefix ?? this.config.prefix,
-		};
-		return hasApiKey(headers, mergedOptions);
+		return this.extractKey(headers, options) !== null;
 	}
 
 	/** The key id a previous verify cached, or null when there is no usable entry. */
@@ -231,12 +214,7 @@ export class ApiKeyManager {
 		if (typeof keyOrHeader === "string") {
 			key = keyOrHeader.trim().replace(BEARER_PREFIX_REGEX, "");
 		} else {
-			const extractOptions: KeyExtractionOptions = {
-				headerNames: options.headerNames ?? this.extractionOptions.headerNames,
-				extractBearer:
-					options.extractBearer ?? this.extractionOptions.extractBearer,
-			};
-			key = this.extractKey(keyOrHeader, extractOptions);
+			key = this.extractKey(keyOrHeader, options);
 		}
 
 		if (!key) {
@@ -271,23 +249,9 @@ export class ApiKeyManager {
 
 		if (useCache && !cachedId) {
 			try {
-				const expiresAt = record.expiresAt;
-				const revokedAt = record.revokedAt;
-				const cacheRecord: CacheRecord = {
-					id: record.id,
-					expiresAt:
-						expiresAt instanceof Date
-							? expiresAt.toISOString()
-							: (expiresAt ?? null),
-					revokedAt:
-						revokedAt instanceof Date
-							? revokedAt.toISOString()
-							: (revokedAt ?? null),
-					enabled: record.enabled ?? true,
-				};
 				await this.cache?.set(
 					cacheKey,
-					JSON.stringify(cacheRecord),
+					JSON.stringify({ id: record.id }),
 					this.cacheTtl
 				);
 			} catch (error) {
@@ -365,38 +329,14 @@ export class ApiKeyManager {
 	}
 
 	async revoke(id: string, context?: ActionContext): Promise<void> {
-		const record = await this.findById(id);
-		if (!record) {
-			throw createApiKeyError(ApiKeyErrorCode.KEY_NOT_FOUND);
-		}
-
-		if (record.revokedAt) {
-			throw createApiKeyError(ApiKeyErrorCode.ALREADY_REVOKED);
-		}
-
-		await this.storage.update(id, {
-			revokedAt: new Date().toISOString(),
-		});
-
+		const record = await this.findMutableRecord(
+			id,
+			ApiKeyErrorCode.ALREADY_REVOKED
+		);
+		await this.storage.update(id, { revokedAt: new Date().toISOString() });
 		await this.logAction("revoked", id, record.ownerId, context);
-
-		if (this.cache) {
-			try {
-				await this.cache.del(`apikey:${record.keyHash}`);
-			} catch (error) {
-				logger.error("CRITICAL: Failed to invalidate cache on revoke:", error);
-			}
-		}
-
-		if (this.isRedisStorage && this.revokedKeyTtl > 0) {
-			try {
-				if (this.storage instanceof RedisStore) {
-					await this.storage.setTtl(id, this.revokedKeyTtl);
-				}
-			} catch (error) {
-				logger.error("Failed to set TTL on revoked key:", error);
-			}
-		}
+		await this.forgetCachedKey(record.keyHash, "revoke");
+		await this.expireRevokedRecord(id);
 	}
 
 	async revokeAll(ownerId: string): Promise<void> {
@@ -405,57 +345,11 @@ export class ApiKeyManager {
 	}
 
 	async enable(id: string, context?: ActionContext): Promise<void> {
-		const record = await this.findById(id);
-		if (!record) {
-			throw createApiKeyError(ApiKeyErrorCode.KEY_NOT_FOUND);
-		}
-
-		if (record.revokedAt) {
-			throw createApiKeyError(ApiKeyErrorCode.CANNOT_MODIFY_REVOKED);
-		}
-
-		if (record.enabled) {
-			throw createApiKeyError(ApiKeyErrorCode.ALREADY_ENABLED);
-		}
-
-		await this.storage.update(id, { enabled: true });
-
-		await this.logAction("enabled", id, record.ownerId, context);
-
-		if (this.cache) {
-			try {
-				await this.cache.del(`apikey:${record.keyHash}`);
-			} catch (error) {
-				logger.error("CRITICAL: Failed to invalidate cache on enable:", error);
-			}
-		}
+		await this.setEnabled(id, true, context);
 	}
 
 	async disable(id: string, context?: ActionContext): Promise<void> {
-		const record = await this.findById(id);
-		if (!record) {
-			throw createApiKeyError(ApiKeyErrorCode.KEY_NOT_FOUND);
-		}
-
-		if (record.revokedAt) {
-			throw createApiKeyError(ApiKeyErrorCode.CANNOT_MODIFY_REVOKED);
-		}
-
-		if (!record.enabled) {
-			throw createApiKeyError(ApiKeyErrorCode.ALREADY_DISABLED);
-		}
-
-		await this.storage.update(id, { enabled: false });
-
-		await this.logAction("disabled", id, record.ownerId, context);
-
-		if (this.cache) {
-			try {
-				await this.cache.del(`apikey:${record.keyHash}`);
-			} catch (error) {
-				logger.error("CRITICAL: Failed to invalidate cache on disable:", error);
-			}
-		}
+		await this.setEnabled(id, false, context);
 	}
 
 	async rotate(
@@ -463,14 +357,7 @@ export class ApiKeyManager {
 		input?: Partial<ApiKeyMutableFields>,
 		context?: ActionContext
 	): Promise<{ key: string; record: ApiKeyRecord; oldRecord: ApiKeyRecord }> {
-		const oldRecord = await this.findById(id);
-		if (!oldRecord) {
-			throw createApiKeyError(ApiKeyErrorCode.KEY_NOT_FOUND);
-		}
-
-		if (oldRecord.revokedAt) {
-			throw createApiKeyError(ApiKeyErrorCode.CANNOT_MODIFY_REVOKED);
-		}
+		const oldRecord = await this.findMutableRecord(id);
 
 		const { key, record: newRecord } = await this.create({
 			ownerId: oldRecord.ownerId,
@@ -479,43 +366,84 @@ export class ApiKeyManager {
 			scopes: input?.scopes ?? oldRecord.scopes,
 			resources: input?.resources ?? oldRecord.resources,
 			expiresAt: input?.expiresAt ?? oldRecord.expiresAt,
-			tags: input?.tags
-				? input.tags.map((t) => t.toLowerCase())
-				: oldRecord.tags,
+			tags: input?.tags ?? oldRecord.tags,
 		});
 
 		await this.storage.update(id, {
 			rotatedTo: newRecord.id,
 			revokedAt: new Date().toISOString(),
 		});
-
 		await this.logAction("rotated", id, oldRecord.ownerId, {
 			...context,
-			metadata: {
-				rotatedTo: newRecord.id,
-				...context?.metadata,
-			},
+			metadata: { rotatedTo: newRecord.id, ...context?.metadata },
 		});
-
-		if (this.cache) {
-			try {
-				await this.cache.del(`apikey:${oldRecord.keyHash}`);
-			} catch (error) {
-				logger.error("CRITICAL: Failed to invalidate cache on rotate:", error);
-			}
-		}
-
-		if (this.isRedisStorage && this.revokedKeyTtl > 0) {
-			try {
-				if (this.storage instanceof RedisStore) {
-					await this.storage.setTtl(id, this.revokedKeyTtl);
-				}
-			} catch (error) {
-				logger.error("Failed to set TTL on rotated key:", error);
-			}
-		}
+		await this.forgetCachedKey(oldRecord.keyHash, "rotate");
+		await this.expireRevokedRecord(id);
 
 		return { key, record: newRecord, oldRecord };
+	}
+
+	/** Loads a key that may still be changed, or throws why it cannot be. */
+	private async findMutableRecord(
+		id: string,
+		revokedError: ApiKeyErrorCode = ApiKeyErrorCode.CANNOT_MODIFY_REVOKED
+	): Promise<ApiKeyRecord> {
+		const record = await this.storage.findById(id);
+		if (!record) {
+			throw createApiKeyError(ApiKeyErrorCode.KEY_NOT_FOUND);
+		}
+		if (record.revokedAt) {
+			throw createApiKeyError(revokedError);
+		}
+		return record;
+	}
+
+	private async setEnabled(
+		id: string,
+		enabled: boolean,
+		context?: ActionContext
+	): Promise<void> {
+		const record = await this.findMutableRecord(id);
+		// An unset `enabled` counts as enabled, the same as verify.
+		if ((record.enabled !== false) === enabled) {
+			throw createApiKeyError(
+				enabled
+					? ApiKeyErrorCode.ALREADY_ENABLED
+					: ApiKeyErrorCode.ALREADY_DISABLED
+			);
+		}
+		await this.storage.update(id, { enabled });
+		await this.logAction(
+			enabled ? "enabled" : "disabled",
+			id,
+			record.ownerId,
+			context
+		);
+		await this.forgetCachedKey(record.keyHash, enabled ? "enable" : "disable");
+	}
+
+	/** The change is already saved, so a failed cache clear is logged, not thrown. */
+	private async forgetCachedKey(
+		keyHash: string,
+		action: string
+	): Promise<void> {
+		try {
+			await this.cache?.del(`apikey:${keyHash}`);
+		} catch (error) {
+			logger.error(`CRITICAL: Failed to invalidate cache on ${action}:`, error);
+		}
+	}
+
+	/** Lets Redis drop a revoked key's record after `revokedKeyTtl` seconds. */
+	private async expireRevokedRecord(id: string): Promise<void> {
+		if (!this.redisStore || this.revokedKeyTtl <= 0) {
+			return;
+		}
+		try {
+			await this.redisStore.setTtl(id, this.revokedKeyTtl);
+		} catch (error) {
+			logger.error("Failed to set TTL on revoked key:", error);
+		}
 	}
 
 	async updateLastUsed(id: string): Promise<void> {
@@ -564,39 +492,15 @@ export class ApiKeyManager {
 	}
 
 	async getLogs(query: AuditLogQuery = {}): Promise<AuditLog[]> {
-		if (!this.auditLogsEnabled) {
-			throw createApiKeyError(ApiKeyErrorCode.AUDIT_LOGGING_DISABLED);
-		}
-
-		if (!this.storage.findLogs) {
-			throw createApiKeyError(ApiKeyErrorCode.STORAGE_NOT_SUPPORTED);
-		}
-
-		return await this.storage.findLogs(query);
+		return await this.logStorage("findLogs")(query);
 	}
 
 	async countLogs(query: AuditLogQuery = {}): Promise<number> {
-		if (!this.auditLogsEnabled) {
-			throw createApiKeyError(ApiKeyErrorCode.AUDIT_LOGGING_DISABLED);
-		}
-
-		if (!this.storage.countLogs) {
-			throw createApiKeyError(ApiKeyErrorCode.STORAGE_NOT_SUPPORTED);
-		}
-
-		return await this.storage.countLogs(query);
+		return await this.logStorage("countLogs")(query);
 	}
 
 	async deleteLogs(query: AuditLogQuery): Promise<number> {
-		if (!this.auditLogsEnabled) {
-			throw createApiKeyError(ApiKeyErrorCode.AUDIT_LOGGING_DISABLED);
-		}
-
-		if (!this.storage.deleteLogs) {
-			throw createApiKeyError(ApiKeyErrorCode.STORAGE_NOT_SUPPORTED);
-		}
-
-		return await this.storage.deleteLogs(query);
+		return await this.logStorage("deleteLogs")(query);
 	}
 
 	async clearLogs(keyId: string): Promise<number> {
@@ -604,15 +508,20 @@ export class ApiKeyManager {
 	}
 
 	async getLogStats(ownerId: string): Promise<AuditLogStats> {
+		return await this.logStorage("getLogStats")(ownerId);
+	}
+
+	/** The storage's audit-log method, or the error saying why it is unavailable. */
+	private logStorage<M extends LogMethod>(method: M): NonNullable<Storage[M]> {
 		if (!this.auditLogsEnabled) {
 			throw createApiKeyError(ApiKeyErrorCode.AUDIT_LOGGING_DISABLED);
 		}
-
-		if (!this.storage.getLogStats) {
+		const fn = this.storage[method];
+		if (!fn) {
 			throw createApiKeyError(ApiKeyErrorCode.STORAGE_NOT_SUPPORTED);
 		}
-
-		return await this.storage.getLogStats(ownerId);
+		// bind keeps class-based stores working; TS widens bind's result to a union.
+		return fn.bind(this.storage) as NonNullable<Storage[M]>;
 	}
 
 	async invalidateCache(keyHash: string): Promise<void> {
@@ -677,7 +586,9 @@ export class ApiKeyManager {
 		resourceId: string,
 		scope: PermissionScope
 	): boolean {
-		if (!record) return false;
+		if (!record) {
+			return false;
+		}
 		return this.hasScope(record, scope, {
 			resource: `${resourceType}:${resourceId}`,
 		});
@@ -689,7 +600,9 @@ export class ApiKeyManager {
 		resourceId: string,
 		scopes: PermissionScope[]
 	): boolean {
-		if (!record) return false;
+		if (!record) {
+			return false;
+		}
 		return this.hasAnyScope(record, scopes, {
 			resource: `${resourceType}:${resourceId}`,
 		});
@@ -701,7 +614,9 @@ export class ApiKeyManager {
 		resourceId: string,
 		scopes: PermissionScope[]
 	): boolean {
-		if (!record) return false;
+		if (!record) {
+			return false;
+		}
 		return this.hasAllScopes(record, scopes, {
 			resource: `${resourceType}:${resourceId}`,
 		});

@@ -154,9 +154,7 @@ describe("RedisStore", () => {
 			const found = await store.findByOwner(ownerId);
 			expect(found).toHaveLength(2);
 			expect(found.some((r) => r.scopes?.includes("read"))).toBe(true);
-			expect(found.some((r) => r.scopes?.includes("write"))).toBe(
-				true
-			);
+			expect(found.some((r) => r.scopes?.includes("write"))).toBe(true);
 		});
 
 		it("should return empty array for non-existent owner", async () => {
@@ -663,6 +661,32 @@ describe("RedisStore", () => {
 			const found = await store.findById(record.id);
 			expect(found?.tags).toBeDefined();
 			expect(Array.isArray(found?.tags)).toBe(true);
+		});
+	});
+
+	describe("revoked key expiry", () => {
+		const REVOKED_TTL_SECONDS = 30;
+
+		it("expires a revoked key when keypal owns the Redis store", async () => {
+			const owned = createKeys({
+				prefix: "sk_",
+				storage: "redis",
+				redis,
+				revokedKeyTtl: REVOKED_TTL_SECONDS,
+			});
+			const { record } = await owned.create({ ownerId: "user_1" });
+			await owned.revoke(record.id);
+
+			const ttl = await redis.ttl(`apikey:${record.id}`);
+			expect(ttl).toBeGreaterThan(0);
+			expect(ttl).toBeLessThanOrEqual(REVOKED_TTL_SECONDS);
+		});
+
+		it("keeps a revoked key in a store the app passed in", async () => {
+			const { record } = await keys.create({ ownerId: "user_1" });
+			await keys.revoke(record.id);
+
+			expect(await redis.ttl(`apikey:${record.id}`)).toBe(-1);
 		});
 	});
 });

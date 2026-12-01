@@ -6,6 +6,8 @@ import { ApiKeyErrorCode } from "./types/error-types";
 
 const ISO_DATE_REGEX = /^\d{4}-\d{2}-\d{2}T/;
 const SK_TEST_PREFIX_REGEX = /^sk_test_/;
+const SHA256_HEX_LENGTH = 64;
+const SHA512_HEX_LENGTH = 128;
 
 describe("ApiKeyManager", () => {
 	let keys: ReturnType<typeof createKeys>;
@@ -40,7 +42,7 @@ describe("ApiKeyManager", () => {
 			const hash = keys.hashKey(key);
 
 			expect(hash).toBeDefined();
-			expect(hash.length).toBe(64);
+			expect(hash.length).toBe(SHA256_HEX_LENGTH);
 		});
 
 		it("should use sha512 when configured", () => {
@@ -49,7 +51,7 @@ describe("ApiKeyManager", () => {
 			const key = "test-key-123";
 			const hash = manager512.hashKey(key);
 
-			expect(hash.length).toBe(128);
+			expect(hash.length).toBe(SHA512_HEX_LENGTH);
 		});
 	});
 
@@ -331,9 +333,9 @@ describe("ApiKeyManager - Config-based Header Extraction", () => {
 		expect(keys4.hasKey(new Headers({ "x-api-key": "sk_test_123" }))).toBe(
 			true
 		);
-		expect(
-			keys4.extractKey(new Headers({ "x-api-key": "sk_test_123" }))
-		).toBe("sk_test_123");
+		expect(keys4.extractKey(new Headers({ "x-api-key": "sk_test_123" }))).toBe(
+			"sk_test_123"
+		);
 	});
 });
 
@@ -806,9 +808,7 @@ describe("ApiKeyManager - Additional Operations", () => {
 
 		it("should handle cache del errors gracefully during operations", async () => {
 			const errorCache = new MemoryCache();
-			errorCache.del = vi
-				.fn()
-				.mockRejectedValue(new Error("Cache del failed"));
+			errorCache.del = vi.fn().mockRejectedValue(new Error("Cache del failed"));
 
 			const keysWithErrorCache = createKeys({
 				prefix: "sk_",
@@ -1407,5 +1407,22 @@ describe("ApiKeyManager - verify re-checks the stored record", () => {
 			"x-api-key": key,
 		});
 		expect((await keys.verify(headers)).valid).toBe(true);
+	});
+});
+
+describe("ApiKeyManager - enable and disable", () => {
+	it("disables a stored key whose enabled flag was never set", async () => {
+		const storage = new MemoryStore();
+		const keys = createKeys({ prefix: "sk_", storage });
+		const { key, record } = await keys.create({ ownerId: "user_1" });
+		await storage.delete(record.id);
+		await storage.save({ ...record, enabled: undefined });
+
+		await keys.disable(record.id);
+
+		expect((await keys.verify(key)).errorCode).toBe(ApiKeyErrorCode.DISABLED);
+		await expect(keys.disable(record.id)).rejects.toMatchObject({
+			code: ApiKeyErrorCode.ALREADY_DISABLED,
+		});
 	});
 });

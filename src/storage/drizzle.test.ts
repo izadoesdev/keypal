@@ -934,21 +934,17 @@ describe("DrizzleStore", () => {
 	});
 
 	describe("Auto-Updating lastUsedAt", () => {
-		it("should update lastUsedAt when calling updateMetadata", async () => {
-			const before = new Date().toISOString();
+		it("should update lastUsedAt when calling update", async () => {
+			const usedAt = "2025-01-02T03:04:05.000Z";
 			const { record } = await keys.create({
 				ownerId: "user_last_used",
 				name: "Test Key",
 			});
 
-			// Update lastUsedAt
-			await store.update(record.id, {
-				lastUsedAt: new Date().toISOString(),
-			});
+			await store.update(record.id, { lastUsedAt: usedAt });
 
 			const found = await store.findById(record.id);
-			expect(found?.lastUsedAt).toBeDefined();
-			expect(found?.lastUsedAt).not.toBe(before);
+			expect(found?.lastUsedAt).toBe(usedAt);
 		});
 
 		it("should preserve other metadata when updating lastUsedAt", async () => {

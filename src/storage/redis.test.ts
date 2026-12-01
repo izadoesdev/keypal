@@ -2,6 +2,10 @@ import Redis from "ioredis";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createKeys } from "../manager";
 import type { ApiKeyRecord } from "../types/api-key-types";
+import {
+	EXPECTED_AUDIT_LOG_RESULTS,
+	runAuditLogQueries,
+} from "./audit-log-contract";
 import { RedisStore } from "./redis";
 
 describe("RedisStore", () => {
@@ -533,6 +537,14 @@ describe("RedisStore", () => {
 		it("should do nothing for non-existent owner", async () => {
 			await store.deleteByOwner("non-existent");
 			// Should not throw
+		});
+	});
+
+	describe("audit logs", () => {
+		it("filters, orders and purges audit logs like every store", async () => {
+			expect(await runAuditLogQueries(store)).toEqual(
+				EXPECTED_AUDIT_LOG_RESULTS
+			);
 		});
 	});
 

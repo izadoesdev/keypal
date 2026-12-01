@@ -1,4 +1,4 @@
-import { and, arrayContains, eq, or } from "drizzle-orm";
+import { and, arrayContains, count, desc, eq, gte, lte, or } from "drizzle-orm";
 import type { ApiKeyMutableFields, ApiKeyRecord } from "../types/api-key-types";
 import type {
 	AuditLog,
@@ -7,29 +7,40 @@ import type {
 } from "../types/audit-log-types";
 import type { Storage } from "../types/storage-types";
 import { logger } from "../utils/logger";
-import { createAdapterFactory, type SchemaConfig } from "./adapter-factory";
-import { DEFAULT_QUERY_LIMIT, calculateLogStats } from "./utils";
+import {
+	AdapterStore,
+	type AuditLogFilter,
+	createAdapterFactory,
+	type SchemaConfig,
+} from "./adapter-factory";
+import { calculateLogStats, DEFAULT_QUERY_LIMIT } from "./utils";
 
+// biome-ignore lint/performance/noBarrelFile: public alias of the Drizzle schema for keypal/drizzle users
 export { apikey as DrizzleApiKeySchema } from "../drizzle/schema";
 
-export interface DrizzleDB {
+const DRIZZLE_OPERATORS = { "=": eq, ">=": gte, "<=": lte } satisfies Record<
+	AuditLogFilter["operator"],
+	unknown
+>;
+
+export type DrizzleDB = {
 	// biome-ignore lint/suspicious/noExplicitAny: Support any Drizzle schema
 	[key: string]: any;
-}
+};
 
-export interface DrizzleTable {
+export type DrizzleTable = {
 	// biome-ignore lint/suspicious/noExplicitAny: Support any Drizzle table structure
 	[key: string]: any;
-}
+};
 
-export interface DrizzleAdapterConfig {
+export type DrizzleAdapterConfig = {
 	db: DrizzleDB;
 	table: DrizzleTable;
 	provider?: "pg" | "mysql" | "sqlite";
 	schema?: SchemaConfig;
 	auditLogTable?: DrizzleTable;
 	debugLogs?: boolean;
-}
+};
 
 type DatabaseProvider = "pg" | "mysql" | "sqlite";
 
@@ -63,17 +74,20 @@ export function createDrizzleStore(options: DrizzleAdapterConfig): Storage {
 	}
 
 	return createAdapterFactory({
-		config: {
-			adapterId: "drizzle",
-			adapterName: "Drizzle ORM",
-			supportsJSON: provider !== "sqlite",
-			supportsDates: true,
-			supportsBooleans: true,
-			debugLogs: options.debugLogs,
-		},
+		adapterName: "Drizzle ORM",
+		supportsJSON: provider !== "sqlite",
+		debugLogs: options.debugLogs,
 		schema: options.schema,
 		adapter: (context) => {
 			const { transformApiKeyInput, transformApiKeyOutput } = context;
+			const logCondition = (logTable: DrizzleTable, query: AuditLogQuery) =>
+				and(
+					...context
+						.auditLogFilters(query)
+						.map(({ column, operator, value }) =>
+							DRIZZLE_OPERATORS[operator](logTable[column], value)
+						)
+				);
 
 			return {
 				async save(record: ApiKeyRecord): Promise<void> {
@@ -157,9 +171,7 @@ export function createDrizzleStore(options: DrizzleAdapterConfig): Storage {
 						}
 
 						if (ownerId !== undefined) {
-							conditions.push(
-								arrayContains(table[metadataCol], { ownerId })
-							);
+							conditions.push(arrayContains(table[metadataCol], { ownerId }));
 						}
 					}
 
@@ -175,10 +187,7 @@ export function createDrizzleStore(options: DrizzleAdapterConfig): Storage {
 					return rows.map(transformApiKeyOutput);
 				},
 
-				async findByTag(
-					tag: string,
-					ownerId?: string
-				): Promise<ApiKeyRecord[]> {
+				findByTag(tag: string, ownerId?: string): Promise<ApiKeyRecord[]> {
 					return this.findByTags([tag], ownerId);
 				},
 
@@ -191,48 +200,10 @@ export function createDrizzleStore(options: DrizzleAdapterConfig): Storage {
 						throw new Error(`API key with id ${id} not found`);
 					}
 
-					const updated = { ...existing, ...fields };
-					const row = transformApiKeyInput(updated);
-					const idCol = context.getColumnName("apikey", "id");
-
-					if (context.schema.flattenMetadata) {
-						const updates: Record<string, unknown> = {};
-						for (const key of Object.keys(fields)) {
-							const colName = context.getColumnName("apikey", key);
-							updates[colName] = (row as Record<string, unknown>)[colName];
-						}
-						await db
-							.update(table)
-							.set(updates)
-							.where(eq(table[idCol], id));
-					} else {
-						const metadataCol = context.getColumnName("apikey", "metadata");
-						const metadata: Record<string, unknown> = {};
-						const mutableFields = [
-							"ownerId",
-							"name",
-							"description",
-							"scopes",
-							"resources",
-							"expiresAt",
-							"revokedAt",
-							"lastUsedAt",
-							"createdAt",
-							"tags",
-							"enabled",
-							"rotatedTo",
-						];
-						for (const f of mutableFields) {
-							const val = (updated as Record<string, unknown>)[f];
-							if (val !== undefined) {
-								metadata[f] = val;
-							}
-						}
-						await db
-							.update(table)
-							.set({ [metadataCol]: metadata })
-							.where(eq(table[idCol], id));
-					}
+					await db
+						.update(table)
+						.set(context.transformApiKeyUpdate(existing, fields))
+						.where(eq(table[context.getColumnName("apikey", "id")], id));
 				},
 
 				async delete(id: string): Promise<void> {
@@ -252,180 +223,71 @@ export function createDrizzleStore(options: DrizzleAdapterConfig): Storage {
 					}
 				},
 
-				...(auditLogTable &&
-					context.transformAuditLogInput && {
-						async saveLog(log: AuditLog): Promise<void> {
-							const row = context.transformAuditLogInput!(log);
-							await db
-								.insert(auditLogTable)
-								.values(row as Record<string, unknown>);
-						},
+				...(auditLogTable && {
+					async saveLog(log: AuditLog): Promise<void> {
+						const row = context.transformAuditLogInput(log);
+						await db.insert(auditLogTable).values(row);
+					},
 
-						async findLogs(query: AuditLogQuery): Promise<AuditLog[]> {
-							// biome-ignore lint/suspicious/noExplicitAny: Multiple condition types
-							const conditions: any = [];
+					async findLogs(query: AuditLogQuery): Promise<AuditLog[]> {
+						const timestampCol = context.getColumnName("auditlog", "timestamp");
+						const rows = await db
+							.select()
+							.from(auditLogTable)
+							.where(logCondition(auditLogTable, query))
+							.orderBy(desc(auditLogTable[timestampCol]))
+							.limit(query.limit ?? DEFAULT_QUERY_LIMIT)
+							.offset(query.offset ?? 0);
+						return rows.map(context.transformAuditLogOutput);
+					},
 
-							if (query.keyId) {
-								const col = context.getColumnName("auditlog", "keyId");
-								conditions.push(eq(auditLogTable[col], query.keyId));
-							}
+					async countLogs(query: AuditLogQuery): Promise<number> {
+						const [row] = await db
+							.select({ total: count() })
+							.from(auditLogTable)
+							.where(logCondition(auditLogTable, query));
+						return Number(row?.total ?? 0);
+					},
 
-							if (query.ownerId) {
-								const col = context.getColumnName("auditlog", "ownerId");
-								conditions.push(eq(auditLogTable[col], query.ownerId));
-							}
+					async deleteLogs(query: AuditLogQuery): Promise<number> {
+						const condition = logCondition(auditLogTable, query);
+						if (!condition) {
+							return 0;
+						}
+						// MySQL has no RETURNING, so count the rows before deleting them.
+						if (provider === "mysql") {
+							const total = await this.countLogs?.(query);
+							await db.delete(auditLogTable).where(condition);
+							return total ?? 0;
+						}
+						const deleted: unknown = await db
+							.delete(auditLogTable)
+							.where(condition)
+							.returning();
+						return Array.isArray(deleted) ? deleted.length : 0;
+					},
 
-							if (query.action) {
-								const col = context.getColumnName("auditlog", "action");
-								conditions.push(eq(auditLogTable[col], query.action));
-							}
+					async getLogStats(ownerId: string): Promise<AuditLogStats> {
+						const col = context.getColumnName("auditlog", "ownerId");
+						const rows = await db
+							.select()
+							.from(auditLogTable)
+							.where(eq(auditLogTable[col], ownerId));
 
-							let auditQuery = db.select().from(auditLogTable);
+						const logs = rows.map((row: Record<string, unknown>) =>
+							context.transformAuditLogOutput(row)
+						);
 
-							if (conditions.length > 0) {
-								// biome-ignore lint/suspicious/noExplicitAny: Drizzle typing issue
-								auditQuery = auditQuery.where(and(...conditions)) as any;
-							}
-
-							const offset = query.offset ?? 0;
-							const limit = query.limit ?? DEFAULT_QUERY_LIMIT;
-
-							const timestampCol = context.getColumnName(
-								"auditlog",
-								"timestamp"
-							);
-							const rows = await auditQuery
-								.orderBy(auditLogTable[timestampCol])
-								.limit(limit)
-								.offset(offset);
-
-							return rows.map(
-								(row: Record<string, unknown>) =>
-									context.transformAuditLogOutput?.(row)!
-							);
-						},
-
-						async countLogs(query: AuditLogQuery): Promise<number> {
-							// biome-ignore lint/suspicious/noExplicitAny: Multiple condition types
-							const conditions: any = [];
-
-							if (query.keyId) {
-								const col = context.getColumnName("auditlog", "keyId");
-								conditions.push(eq(auditLogTable[col], query.keyId));
-							}
-
-							if (query.ownerId) {
-								const col = context.getColumnName("auditlog", "ownerId");
-								conditions.push(eq(auditLogTable[col], query.ownerId));
-							}
-
-							if (query.action) {
-								const col = context.getColumnName("auditlog", "action");
-								conditions.push(eq(auditLogTable[col], query.action));
-							}
-
-							let auditQuery = db.select().from(auditLogTable);
-
-							if (conditions.length > 0) {
-								// biome-ignore lint/suspicious/noExplicitAny: Drizzle typing issue
-								auditQuery = auditQuery.where(and(...conditions)) as any;
-							}
-
-							const rows = await auditQuery;
-							return rows.length;
-						},
-
-						async deleteLogs(query: AuditLogQuery): Promise<number> {
-							// biome-ignore lint/suspicious/noExplicitAny: Multiple condition types
-							const conditions: any = [];
-
-							if (query.keyId) {
-								const col = context.getColumnName("auditlog", "keyId");
-								conditions.push(eq(auditLogTable[col], query.keyId));
-							}
-
-							if (query.ownerId) {
-								const col = context.getColumnName("auditlog", "ownerId");
-								conditions.push(eq(auditLogTable[col], query.ownerId));
-							}
-
-							if (query.action) {
-								const col = context.getColumnName("auditlog", "action");
-								conditions.push(eq(auditLogTable[col], query.action));
-							}
-
-							if (conditions.length === 0) {
-								return 0;
-							}
-
-							if (provider === "mysql") {
-								const countQuery = await db
-									.select()
-									.from(auditLogTable)
-									.where(and(...conditions));
-								await db
-									.delete(auditLogTable)
-									.where(and(...conditions));
-								return countQuery.length;
-							}
-
-							// biome-ignore lint/suspicious/noExplicitAny: Drizzle typing issue
-							const result = (await db
-								.delete(auditLogTable)
-								.where(and(...conditions))
-								.returning()) as any;
-
-							return Array.isArray(result) ? result.length : 0;
-						},
-
-						async getLogStats(ownerId: string): Promise<AuditLogStats> {
-							const col = context.getColumnName("auditlog", "ownerId");
-							const rows = await db
-								.select()
-								.from(auditLogTable)
-								.where(eq(auditLogTable[col], ownerId));
-
-							const logs = rows.map(
-								(row: Record<string, unknown>) =>
-									context.transformAuditLogOutput?.(row)!
-							);
-
-							return calculateLogStats(logs);
-						},
-					}),
+						return calculateLogStats(logs);
+					},
+				}),
 			};
 		},
 	});
 }
 
-export class DrizzleStore implements Storage {
-	private readonly storage: Storage;
-
+export class DrizzleStore extends AdapterStore {
 	constructor(options: DrizzleAdapterConfig) {
-		this.storage = createDrizzleStore(options);
+		super(createDrizzleStore(options));
 	}
-
-	save = (record: ApiKeyRecord) => this.storage.save(record);
-	findByHash = (keyHash: string) => this.storage.findByHash(keyHash);
-	findById = (id: string) => this.storage.findById(id);
-	findByOwner = (ownerId: string) => this.storage.findByOwner(ownerId);
-	findByTags = (tags: string[], ownerId?: string) =>
-		this.storage.findByTags(tags, ownerId);
-	findByTag = (tag: string, ownerId?: string) =>
-		this.storage.findByTag(tag, ownerId);
-	update = (id: string, fields: Partial<ApiKeyMutableFields>) =>
-		this.storage.update(id, fields);
-	delete = (id: string) => this.storage.delete(id);
-	deleteByOwner = (ownerId: string) => this.storage.deleteByOwner(ownerId);
-	saveLog = (log: AuditLog) =>
-		this.storage.saveLog?.(log) ?? Promise.resolve();
-	findLogs = (query: AuditLogQuery) =>
-		this.storage.findLogs?.(query) ?? Promise.resolve([]);
-	countLogs = (query: AuditLogQuery) =>
-		this.storage.countLogs?.(query) ?? Promise.resolve(0);
-	deleteLogs = (query: AuditLogQuery) =>
-		this.storage.deleteLogs?.(query) ?? Promise.resolve(0);
-	getLogStats = (ownerId: string) =>
-		this.storage.getLogStats?.(ownerId) ??
-		Promise.resolve({ total: 0, byAction: {}, lastActivity: null });
 }

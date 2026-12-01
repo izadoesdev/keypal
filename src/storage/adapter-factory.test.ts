@@ -1,0 +1,122 @@
+import { describe, expect, it, vi } from "vitest";
+import type { ApiKeyRecord } from "../types/api-key-types";
+import type { Storage } from "../types/storage-types";
+import {
+	type AdapterContext,
+	createAdapterFactory,
+	type SchemaConfig,
+} from "./adapter-factory";
+
+const record: ApiKeyRecord = {
+	id: "key_1",
+	keyHash: "hash_1",
+	ownerId: "owner_1",
+	scopes: ["read"],
+	tags: ["prod"],
+	expiresAt: null,
+	enabled: true,
+};
+
+/** Builds a store over one in-memory row, exposing the rows the factory produces. */
+function rowStore(
+	supportsJSON: boolean,
+	schema?: SchemaConfig,
+	debugLogs = false
+) {
+	const rows: Record<string, unknown>[] = [];
+	let context: AdapterContext | undefined;
+	const store = createAdapterFactory({
+		adapterName: "Test",
+		supportsJSON,
+		schema,
+		debugLogs,
+		adapter: (ctx) => {
+			context = ctx;
+			const notUsed = () => Promise.reject(new Error("not used"));
+			return {
+				save: (r) => {
+					rows.push(ctx.transformApiKeyInput(r));
+					return Promise.resolve();
+				},
+				findById: () =>
+					Promise.resolve(rows[0] ? ctx.transformApiKeyOutput(rows[0]) : null),
+				findByHash: notUsed,
+				findByOwner: notUsed,
+				findByTags: notUsed,
+				findByTag: notUsed,
+				update: notUsed,
+				delete: notUsed,
+				deleteByOwner: notUsed,
+			} satisfies Storage;
+		},
+	});
+	return { store, rows, context: () => context as AdapterContext };
+}
+
+describe("createAdapterFactory", () => {
+	it("round-trips a record through one metadata column stored as text", async () => {
+		const { store, rows } = rowStore(false);
+		await store.save(record);
+
+		expect(typeof rows[0]?.metadata).toBe("string");
+		expect(await store.findById(record.id)).toEqual(record);
+	});
+
+	it("round-trips flattened columns with custom names", async () => {
+		const { store, rows } = rowStore(false, {
+			flattenMetadata: true,
+			apiKeyColumns: {
+				keyHash: "key_hash",
+				metadataColumns: { ownerId: "owner" },
+			},
+		});
+		await store.save(record);
+
+		expect(rows[0]).toMatchObject({
+			id: "key_1",
+			key_hash: "hash_1",
+			owner: "owner_1",
+			scopes: '["read"]',
+			enabled: true,
+		});
+		// Null columns are left off the record, as before.
+		expect(await store.findById(record.id)).toEqual({
+			...record,
+			expiresAt: undefined,
+		});
+	});
+
+	it("updates only the changed columns when flattened", () => {
+		const { context } = rowStore(true, { flattenMetadata: true });
+		expect(context().transformApiKeyUpdate(record, { enabled: false })).toEqual(
+			{
+				enabled: false,
+			}
+		);
+	});
+
+	it("rewrites the whole metadata column otherwise", () => {
+		const { context } = rowStore(false);
+		const update = context().transformApiKeyUpdate(record, { name: "renamed" });
+		expect(JSON.parse(String(update.metadata))).toMatchObject({
+			ownerId: "owner_1",
+			name: "renamed",
+		});
+	});
+
+	it("logs each call and its result when debugLogs is on", async () => {
+		const info = vi.spyOn(console, "info").mockReturnValue(undefined);
+		const { store } = rowStore(true, undefined, true);
+
+		expect(await store.findById("key_1")).toBeNull();
+		expect(info).toHaveBeenCalledWith(
+			"[keypal] INFO: [Test] findById",
+			"key_1"
+		);
+		expect(info).toHaveBeenCalledWith(
+			"[keypal] INFO: [Test] findById returned",
+			null
+		);
+		info.mockRestore();
+	});
+});

@@ -1,6 +1,10 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { createKeys } from "../manager";
 import type { ApiKeyRecord } from "../types/api-key-types";
+import {
+	EXPECTED_AUDIT_LOG_RESULTS,
+	runAuditLogQueries,
+} from "./audit-log-contract";
 import { MemoryStore } from "./memory";
 
 describe("MemoryStore", () => {
@@ -117,9 +121,7 @@ describe("MemoryStore", () => {
 			const found = await store.findByOwner(ownerId);
 			expect(found).toHaveLength(2);
 			expect(found.some((r) => r.scopes?.includes("read"))).toBe(true);
-			expect(found.some((r) => r.scopes?.includes("write"))).toBe(
-				true
-			);
+			expect(found.some((r) => r.scopes?.includes("write"))).toBe(true);
 		});
 
 		it("should return empty array for non-existent owner", async () => {
@@ -408,5 +410,13 @@ describe("MemoryStore", () => {
 			expect(await store.findByHash(r2.keyHash)).toBeNull();
 			expect(await store.findByOwner("bulk_delete_owner")).toHaveLength(0);
 		});
+	});
+});
+
+describe("MemoryStore audit logs", () => {
+	it("filters, orders and purges audit logs like every store", async () => {
+		expect(await runAuditLogQueries(new MemoryStore())).toEqual(
+			EXPECTED_AUDIT_LOG_RESULTS
+		);
 	});
 });

@@ -4,6 +4,10 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { createKeys } from "../manager";
 import type { ApiKeyRecord } from "../types/api-key-types";
 import { ApiKeyErrorCode } from "../types/error-types";
+import {
+	EXPECTED_AUDIT_LOG_RESULTS,
+	runAuditLogQueries,
+} from "./audit-log-contract";
 import { type KyselyDB, KyselyStore } from "./kysely";
 
 const REGEX_UPDATED_NAME = /Updated \d/;
@@ -208,12 +212,8 @@ describe("KyselyStore", () => {
 
 			const results = await store.findByOwner(ownerId);
 			expect(results).toHaveLength(2);
-			expect(results.some((r) => r.scopes?.includes("read"))).toBe(
-				true
-			);
-			expect(results.some((r) => r.scopes?.includes("write"))).toBe(
-				true
-			);
+			expect(results.some((r) => r.scopes?.includes("read"))).toBe(true);
+			expect(results.some((r) => r.scopes?.includes("write"))).toBe(true);
 		});
 	});
 
@@ -224,9 +224,9 @@ describe("KyselyStore", () => {
 				tags: ["test", "key", "more", "tags"],
 			});
 
-		const found = await store.findByTag("test");
-		expect(found).toHaveLength(1);
-		expect(found.at(0)?.id).toBe(record.id);
+			const found = await store.findByTag("test");
+			expect(found).toHaveLength(1);
+			expect(found.at(0)?.id).toBe(record.id);
 		});
 
 		it("should find all records by multiple tags (OR logic)", async () => {
@@ -258,9 +258,9 @@ describe("KyselyStore", () => {
 				tags: ["test"],
 			});
 
-		const found = await store.findByTag("test", "user_123");
-		expect(found).toHaveLength(1);
-		expect(found.at(0)?.id).toBe(record.id);
+			const found = await store.findByTag("test", "user_123");
+			expect(found).toHaveLength(1);
+			expect(found.at(0)?.id).toBe(record.id);
 		});
 
 		it("should find all records by owner and multiple tags", async () => {
@@ -274,9 +274,9 @@ describe("KyselyStore", () => {
 				tags: ["test", "key"],
 			});
 
-		const found = await store.findByTags(["test", "key"], "user_123");
-		expect(found).toHaveLength(1);
-		expect(found.at(0)?.id).toBe(record.id);
+			const found = await store.findByTags(["test", "key"], "user_123");
+			expect(found).toHaveLength(1);
+			expect(found.at(0)?.id).toBe(record.id);
 		});
 	});
 
@@ -891,9 +891,7 @@ describe("KyselyStore", () => {
 			// Verify via key manager
 			const verifyResult = await keys.verify(key);
 			expect(verifyResult.valid).toBe(true);
-			expect(verifyResult.record?.name).toBe(
-				"🔑 😊 Привет 你好 مرحبا"
-			);
+			expect(verifyResult.record?.name).toBe("🔑 😊 Привет 你好 مرحبا");
 
 			// Verify via direct storage lookup
 			const found = await store.findById(record.id);
@@ -1238,3 +1236,73 @@ describe("KyselyStore", () => {
 	});
 });
 
+describe("KyselyStore audit logs", () => {
+	let db: Kysely<KyselyDB>;
+
+	beforeAll(async () => {
+		db = new Kysely<KyselyDB>({
+			dialect: new PostgresDialect({
+				pool: new Pool({
+					connectionString:
+						process.env.DATABASE_URL ||
+						"postgresql://keypal:keypal_dev@localhost:5433/keypal_kysely",
+				}),
+			}),
+		});
+		await sql`DROP TABLE IF EXISTS keypal_test_auditlog`.execute(db);
+		await sql`
+			CREATE TABLE keypal_test_auditlog (
+				id TEXT PRIMARY KEY,
+				"keyId" TEXT NOT NULL,
+				"ownerId" TEXT NOT NULL,
+				action TEXT NOT NULL,
+				timestamp TEXT NOT NULL,
+				data JSONB
+			)
+		`.execute(db);
+	});
+
+	afterAll(async () => {
+		await sql`DROP TABLE IF EXISTS keypal_test_auditlog`.execute(db);
+		await sql`TRUNCATE TABLE apikey`.execute(db);
+		await db.destroy();
+	});
+
+	it("filters, orders and purges audit logs like every store", async () => {
+		expect(
+			await runAuditLogQueries(
+				new KyselyStore({
+					db,
+					table: "apikey",
+					provider: "pg",
+					auditLogTable: "keypal_test_auditlog",
+				})
+			)
+		).toEqual(EXPECTED_AUDIT_LOG_RESULTS);
+	});
+
+	it("saves and reads back audit log entries", async () => {
+		const keys = createKeys({
+			prefix: "sk_",
+			auditLogs: true,
+			storage: new KyselyStore({
+				db,
+				table: "apikey",
+				provider: "pg",
+				auditLogTable: "keypal_test_auditlog",
+			}),
+		});
+		const { record } = await keys.create({ ownerId: "audit_owner" });
+		await keys.revoke(record.id, { userId: "admin" });
+
+		const logs = await keys.getLogs({ keyId: record.id });
+		expect(logs.map((log) => log.action).sort()).toEqual([
+			"created",
+			"revoked",
+		]);
+		expect(await keys.countLogs({ ownerId: "audit_owner" })).toBe(2);
+		expect(logs.find((log) => log.action === "revoked")?.data).toMatchObject({
+			userId: "admin",
+		});
+	});
+});

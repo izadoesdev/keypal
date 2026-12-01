@@ -1,10 +1,15 @@
 import { drizzle } from "drizzle-orm/node-postgres";
+import { jsonb, pgTable, text } from "drizzle-orm/pg-core";
 import { Pool } from "pg";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { apikey } from "../drizzle/schema";
 import { createKeys } from "../manager";
 import type { ApiKeyRecord } from "../types/api-key-types";
 import { ApiKeyErrorCode } from "../types/error-types";
+import {
+	EXPECTED_AUDIT_LOG_RESULTS,
+	runAuditLogQueries,
+} from "./audit-log-contract";
 import { DrizzleStore } from "./drizzle";
 
 const REGEX_UPDATED_NAME = /Updated \d/;
@@ -181,12 +186,8 @@ describe("DrizzleStore", () => {
 
 			const results = await store.findByOwner(ownerId);
 			expect(results).toHaveLength(2);
-			expect(results.some((r) => r.scopes?.includes("read"))).toBe(
-				true
-			);
-			expect(results.some((r) => r.scopes?.includes("write"))).toBe(
-				true
-			);
+			expect(results.some((r) => r.scopes?.includes("read"))).toBe(true);
+			expect(results.some((r) => r.scopes?.includes("write"))).toBe(true);
 		});
 	});
 
@@ -864,9 +865,7 @@ describe("DrizzleStore", () => {
 			// Verify via key manager
 			const verifyResult = await keys.verify(key);
 			expect(verifyResult.valid).toBe(true);
-			expect(verifyResult.record?.name).toBe(
-				"🔑 😊 Привет 你好 مرحبا"
-			);
+			expect(verifyResult.record?.name).toBe("🔑 😊 Привет 你好 مرحبا");
 
 			// Verify via direct storage lookup
 			const found = await store.findById(record.id);
@@ -1207,6 +1206,75 @@ describe("DrizzleStore", () => {
 			for (const ownerKeys of results) {
 				expect(ownerKeys).toHaveLength(OWNER_TEST_COUNT / OWNERS_COUNT);
 			}
+		});
+	});
+});
+
+describe("DrizzleStore audit logs", () => {
+	const auditlog = pgTable("keypal_test_auditlog", {
+		id: text("id").primaryKey(),
+		keyId: text("key_id").notNull(),
+		ownerId: text("owner_id").notNull(),
+		action: text("action").notNull(),
+		timestamp: text("timestamp").notNull(),
+		data: jsonb("data"),
+	});
+	let pool: Pool;
+
+	beforeAll(async () => {
+		pool = new Pool({
+			connectionString:
+				process.env.DATABASE_URL ||
+				"postgresql://keypal:keypal_dev@localhost:5434/keypal_drizzle",
+		});
+		await pool.query("DROP TABLE IF EXISTS keypal_test_auditlog");
+		await pool.query(`
+			CREATE TABLE keypal_test_auditlog (
+				id TEXT PRIMARY KEY,
+				key_id TEXT NOT NULL,
+				owner_id TEXT NOT NULL,
+				action TEXT NOT NULL,
+				timestamp TEXT NOT NULL,
+				data JSONB
+			)
+		`);
+	});
+
+	afterAll(async () => {
+		await pool.query("DROP TABLE IF EXISTS keypal_test_auditlog");
+		await pool.end();
+	});
+
+	it("filters, orders and purges audit logs like every store", async () => {
+		expect(
+			await runAuditLogQueries(
+				new DrizzleStore({
+					db: drizzle(pool),
+					table: apikey,
+					auditLogTable: auditlog,
+				})
+			)
+		).toEqual(EXPECTED_AUDIT_LOG_RESULTS);
+	});
+
+	it("saves and reads back audit log entries", async () => {
+		const db = drizzle(pool);
+		const keys = createKeys({
+			prefix: "sk_",
+			auditLogs: true,
+			storage: new DrizzleStore({ db, table: apikey, auditLogTable: auditlog }),
+		});
+		const { record } = await keys.create({ ownerId: "audit_owner" });
+		await keys.revoke(record.id, { userId: "admin" });
+
+		const logs = await keys.getLogs({ keyId: record.id });
+		expect(logs.map((log) => log.action).sort()).toEqual([
+			"created",
+			"revoked",
+		]);
+		expect(await keys.countLogs({ ownerId: "audit_owner" })).toBe(2);
+		expect(logs.find((log) => log.action === "revoked")?.data).toMatchObject({
+			userId: "admin",
 		});
 	});
 });

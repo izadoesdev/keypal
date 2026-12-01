@@ -1,0 +1,304 @@
+import type { ApiKeyMutableFields, ApiKeyRecord } from "../types/api-key-types";
+import type {
+	AuditAction,
+	AuditLog,
+	AuditLogQuery,
+} from "../types/audit-log-types";
+import type { Storage } from "../types/storage-types";
+import { logger } from "../utils/logger";
+
+/** Column names for the API key table, when they differ from keypal's field names. */
+export type ApiKeyColumnMapping = {
+	/** Column name for the key ID (default: 'id') */
+	id?: string;
+	/** Column name for the hashed key (default: 'keyHash') */
+	keyHash?: string;
+	/** Column name for the metadata JSON (default: 'metadata') */
+	metadata?: string;
+	/** Column names for individual fields when `flattenMetadata` is on */
+	metadataColumns?: Partial<Record<string, string>>;
+};
+
+/** Column names for the audit log table, when they differ from keypal's field names. */
+export type AuditLogColumnMapping = {
+	id?: string;
+	keyId?: string;
+	ownerId?: string;
+	action?: string;
+	timestamp?: string;
+	data?: string;
+};
+
+export type SchemaConfig = {
+	apiKeyColumns?: ApiKeyColumnMapping;
+	auditLogColumns?: AuditLogColumnMapping;
+	/** Store each field in its own column instead of one metadata JSON column */
+	flattenMetadata?: boolean;
+};
+
+type Table = "apikey" | "auditlog";
+type Row = Record<string, unknown>;
+
+/** One condition of an audit-log query, already mapped to its column. */
+export type AuditLogFilter = {
+	column: string;
+	operator: "=" | ">=" | "<=";
+	value: string;
+};
+
+export type AdapterContext = {
+	schema: SchemaConfig;
+	getColumnName: (table: Table, field: string) => string;
+	transformApiKeyInput: (record: ApiKeyRecord) => Row;
+	transformApiKeyOutput: (row: Row) => ApiKeyRecord;
+	/** The columns to write when `fields` change on `existing` */
+	transformApiKeyUpdate: (
+		existing: ApiKeyRecord,
+		fields: Partial<ApiKeyMutableFields>
+	) => Row;
+	transformAuditLogInput: (log: AuditLog) => Row;
+	transformAuditLogOutput: (row: Row) => AuditLog;
+	/** The conditions an audit-log query sets, the same for every adapter */
+	auditLogFilters: (query: AuditLogQuery) => AuditLogFilter[];
+};
+
+type AdapterFactoryOptions = {
+	/** Name used in debug logs */
+	adapterName: string;
+	/** Whether the database stores JSON natively; otherwise JSON is stored as text */
+	supportsJSON: boolean;
+	/** Log every storage call and its result */
+	debugLogs?: boolean;
+	schema?: SchemaConfig;
+	adapter: (context: AdapterContext) => Storage;
+};
+
+const MUTABLE_FIELDS = [
+	"ownerId",
+	"name",
+	"description",
+	"scopes",
+	"resources",
+	"rateLimit",
+	"expiresAt",
+	"revokedAt",
+	"lastUsedAt",
+	"createdAt",
+	"tags",
+	"allowedIps",
+	"allowedOrigins",
+	"enabled",
+	"rotatedTo",
+] as const;
+
+const JSON_FIELDS = new Set<string>([
+	"scopes",
+	"resources",
+	"tags",
+	"allowedIps",
+	"allowedOrigins",
+	"rateLimit",
+]);
+
+/**
+ * Builds a Storage from a database-specific adapter, giving it the shared
+ * column mapping and row conversion every SQL adapter needs.
+ */
+export function createAdapterFactory(options: AdapterFactoryOptions): Storage {
+	const { supportsJSON } = options;
+	const schema = options.schema ?? {};
+	const apiKeyColumns = schema.apiKeyColumns ?? {};
+	const auditLogColumns: Partial<Record<string, string>> =
+		schema.auditLogColumns ?? {};
+
+	const getColumnName = (table: Table, field: string): string => {
+		if (table === "auditlog") {
+			return auditLogColumns[field] ?? field;
+		}
+		const custom = apiKeyColumns.metadataColumns?.[field];
+		if (custom) {
+			return custom;
+		}
+		if (field === "id" || field === "keyHash" || field === "metadata") {
+			return apiKeyColumns[field] ?? field;
+		}
+		return field;
+	};
+
+	const toJson = (value: unknown) =>
+		supportsJSON ? value : JSON.stringify(value);
+	const fromJson = (value: unknown) =>
+		typeof value === "string" ? JSON.parse(value) : value;
+
+	const transformApiKeyInput = (record: ApiKeyRecord): Row => {
+		const fields: Row = { ...record };
+		const row: Row = {
+			[getColumnName("apikey", "id")]: record.id,
+			[getColumnName("apikey", "keyHash")]: record.keyHash,
+		};
+
+		if (!schema.flattenMetadata) {
+			const metadata = Object.fromEntries(
+				MUTABLE_FIELDS.filter((field) => fields[field] !== undefined).map(
+					(field) => [field, fields[field]]
+				)
+			);
+			row[getColumnName("apikey", "metadata")] = toJson(metadata);
+			return row;
+		}
+
+		for (const field of MUTABLE_FIELDS) {
+			const value = fields[field] ?? null;
+			const isJson =
+				typeof value === "object" && value !== null && !(value instanceof Date);
+			row[getColumnName("apikey", field)] = isJson ? toJson(value) : value;
+		}
+		return row;
+	};
+
+	const transformApiKeyOutput = (row: Row): ApiKeyRecord => {
+		const record: Row = {
+			id: String(row[getColumnName("apikey", "id")]),
+			keyHash: String(row[getColumnName("apikey", "keyHash")]),
+		};
+
+		if (schema.flattenMetadata) {
+			for (const field of MUTABLE_FIELDS) {
+				const value = row[getColumnName("apikey", field)];
+				if (value !== undefined && value !== null) {
+					record[field] =
+						JSON_FIELDS.has(field) && !supportsJSON ? fromJson(value) : value;
+				}
+			}
+		} else {
+			const metadata: Row =
+				fromJson(row[getColumnName("apikey", "metadata")]) ?? {};
+			for (const [field, value] of Object.entries(metadata)) {
+				if (value !== undefined) {
+					record[field] = value;
+				}
+			}
+		}
+
+		// Rows are written by transformApiKeyInput, so they hold an ApiKeyRecord's fields.
+		return record as ApiKeyRecord;
+	};
+
+	const transformApiKeyUpdate = (
+		existing: ApiKeyRecord,
+		fields: Partial<ApiKeyMutableFields>
+	): Row => {
+		const row = transformApiKeyInput({ ...existing, ...fields });
+		const columns = schema.flattenMetadata
+			? Object.keys(fields).map((field) => getColumnName("apikey", field))
+			: [getColumnName("apikey", "metadata")];
+		return Object.fromEntries(columns.map((column) => [column, row[column]]));
+	};
+
+	const transformAuditLogInput = (log: AuditLog): Row => {
+		const row: Row = {
+			[getColumnName("auditlog", "id")]: log.id,
+			[getColumnName("auditlog", "keyId")]: log.keyId,
+			[getColumnName("auditlog", "ownerId")]: log.ownerId,
+			[getColumnName("auditlog", "action")]: log.action,
+			[getColumnName("auditlog", "timestamp")]: log.timestamp,
+		};
+		if (log.data) {
+			row[getColumnName("auditlog", "data")] = toJson(log.data);
+		}
+		return row;
+	};
+
+	const transformAuditLogOutput = (row: Row): AuditLog => {
+		const log: AuditLog = {
+			id: String(row[getColumnName("auditlog", "id")]),
+			keyId: String(row[getColumnName("auditlog", "keyId")]),
+			ownerId: String(row[getColumnName("auditlog", "ownerId")]),
+			// Written from an AuditLog by transformAuditLogInput.
+			action: row[getColumnName("auditlog", "action")] as AuditAction,
+			timestamp: String(row[getColumnName("auditlog", "timestamp")]),
+		};
+		const data = row[getColumnName("auditlog", "data")];
+		if (data) {
+			log.data = fromJson(data);
+		}
+		return log;
+	};
+
+	const auditLogFilters = (query: AuditLogQuery): AuditLogFilter[] => {
+		const conditions: [
+			string,
+			AuditLogFilter["operator"],
+			string | undefined,
+		][] = [
+			["keyId", "=", query.keyId],
+			["ownerId", "=", query.ownerId],
+			["action", "=", query.action],
+			["timestamp", ">=", query.startDate],
+			["timestamp", "<=", query.endDate],
+		];
+		return conditions.flatMap(([field, operator, value]) =>
+			value
+				? [{ column: getColumnName("auditlog", field), operator, value }]
+				: []
+		);
+	};
+
+	const storage = options.adapter({
+		schema,
+		getColumnName,
+		transformApiKeyInput,
+		transformApiKeyOutput,
+		transformApiKeyUpdate,
+		transformAuditLogInput,
+		transformAuditLogOutput,
+		auditLogFilters,
+	});
+
+	return options.debugLogs
+		? withDebugLogs(storage, options.adapterName)
+		: storage;
+}
+
+/** Logs every storage call and its result, for the adapters' `debugLogs` option. */
+function withDebugLogs(storage: Storage, adapterName: string): Storage {
+	const logged: Row = {};
+	for (const [method, fn] of Object.entries(storage)) {
+		if (typeof fn !== "function") {
+			continue;
+		}
+		logged[method] = async (...args: unknown[]) => {
+			logger.info(`[${adapterName}] ${method}`, ...args);
+			const result = await Reflect.apply(fn, storage, args);
+			logger.info(`[${adapterName}] ${method} returned`, result);
+			return result;
+		};
+	}
+	// Every Storage method was copied above with its arguments and result unchanged.
+	return logged as Storage;
+}
+
+/**
+ * Base for the adapter classes (`new DrizzleStore(...)` and friends): the
+ * factory-built Storage, constructible with `new`.
+ */
+export class AdapterStore implements Storage {
+	declare save: Storage["save"];
+	declare findByHash: Storage["findByHash"];
+	declare findById: Storage["findById"];
+	declare findByOwner: Storage["findByOwner"];
+	declare findByTags: Storage["findByTags"];
+	declare findByTag: Storage["findByTag"];
+	declare update: Storage["update"];
+	declare delete: Storage["delete"];
+	declare deleteByOwner: Storage["deleteByOwner"];
+	declare saveLog?: Storage["saveLog"];
+	declare findLogs?: Storage["findLogs"];
+	declare countLogs?: Storage["countLogs"];
+	declare deleteLogs?: Storage["deleteLogs"];
+	declare getLogStats?: Storage["getLogStats"];
+
+	constructor(storage: Storage) {
+		Object.assign(this, storage);
+	}
+}

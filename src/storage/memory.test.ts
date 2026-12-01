@@ -444,3 +444,19 @@ describe("MemoryStore audit logs", () => {
 		);
 	});
 });
+
+describe("MemoryStore copies", () => {
+	it("keeps update values from changing after the call", async () => {
+		const store = new MemoryStore();
+		await store.save({
+			id: "k1",
+			keyHash: "h1",
+			ownerId: "o1",
+			scopes: ["read"],
+		});
+		const scopes = ["read", "write"];
+		await store.update("k1", { scopes });
+		scopes.push("admin");
+		expect((await store.findById("k1"))?.scopes).toEqual(["read", "write"]);
+	});
+});

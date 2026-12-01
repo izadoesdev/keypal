@@ -1032,7 +1032,8 @@ describe("PrismaStore", () => {
 			});
 
 			const found = await store.findById(record.id);
-			expect(found?.createdAt).toBe(now);
+			// keypal sets createdAt itself when a key is created.
+			expect(found?.createdAt).toBe(record.createdAt);
 			expect(found?.expiresAt).toBe(future);
 		});
 

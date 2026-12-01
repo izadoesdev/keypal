@@ -146,7 +146,8 @@ export async function runUpdateChecks(store: Storage) {
 			tags: afterUsage?.tags,
 		},
 		lastUsedAt: afterUsage?.lastUsedAt,
-		revokeSurvivesUsageWrite: Boolean(afterRevoke?.revokedAt),
+		revokeSurvivesUsageWrite:
+			afterRevoke?.revokedAt === "2025-02-01T00:00:00.000Z",
 		clearedName: afterClear?.name,
 		missingKeyError,
 		ownerMove: { underNewOwner, underOldOwner },

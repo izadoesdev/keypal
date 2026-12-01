@@ -24,12 +24,23 @@ export function calculateLogStats(logs: AuditLog[]): AuditLogStats {
 	return { total: logs.length, byAction, lastActivity };
 }
 
+/** ISO-8601 date, optionally with a time (group 1) and a zone (group 2). */
+const ISO_DATE_TIME =
+	/^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?)?$/i;
+
 /**
  * A query date in the UTC ISO form keypal stores timestamps in, so range
  * checks compare instants even when the caller sends another offset.
  */
 export function toStoredTimestamp(value: string): string {
-	const time = Date.parse(value);
+	const match = ISO_DATE_TIME.exec(value);
+	if (!match) {
+		return value;
+	}
+	// A date-time without a zone means UTC here, not the server's local time.
+	const hasTime = match[1] !== undefined;
+	const hasZone = match[2] !== undefined;
+	const time = Date.parse(hasTime && !hasZone ? `${value}Z` : value);
 	return Number.isNaN(time) ? value : new Date(time).toISOString();
 }
 

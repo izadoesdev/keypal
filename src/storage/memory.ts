@@ -117,7 +117,8 @@ export class MemoryStore implements Storage {
 		id: string,
 		fields: Partial<ApiKeyMutableFields>
 	): Promise<void> {
-		const changes = withLowercaseTags(fields);
+		// Copied, so later changes to the caller's arrays or objects don't reach the store.
+		const changes = structuredClone(withLowercaseTags(fields));
 		const record = this.keys.get(id);
 		if (!record) {
 			throw new Error(`API key with id ${id} not found`);

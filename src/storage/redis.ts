@@ -226,7 +226,12 @@ export class RedisStore implements Storage {
 		for (const result of results) {
 			if (result[1]) {
 				const record = parseRecord(result[1] as string);
-				if (record?.tags?.some((tag) => wanted.has(tag.toLowerCase()))) {
+				const matchesOwner =
+					ownerId === undefined || record?.ownerId === ownerId;
+				if (
+					matchesOwner &&
+					record?.tags?.some((tag) => wanted.has(tag.toLowerCase()))
+				) {
 					records.push(record);
 				}
 			}
@@ -276,9 +281,13 @@ export class RedisStore implements Storage {
 		// The hash index stays after a revoke, so verify reports REVOKED as on
 		// every other store; setTtl expires it together with the record.
 		const pipeline = this.redis.pipeline();
-		if (fields.ownerId !== undefined && fields.ownerId !== before.ownerId) {
-			pipeline.srem(this.ownerKey(before.ownerId), record.id);
+		if (fields.ownerId !== undefined) {
+			// Always (re)add, so repeating an owner update repairs an index write
+			// that failed after the record changed.
 			pipeline.sadd(this.ownerKey(record.ownerId), record.id);
+			if (fields.ownerId !== before.ownerId) {
+				pipeline.srem(this.ownerKey(before.ownerId), record.id);
+			}
 		}
 		if (fields.tags !== undefined) {
 			const oldTagsSet = new Set(before.tags.map((t) => t.toLowerCase()));
@@ -340,17 +349,19 @@ export class RedisStore implements Storage {
 				continue;
 			}
 
-			deletePipeline.del(this.key(id));
-
 			const result = recordResults[i];
-			if (result?.[1]) {
-				const record = parseRecord(result[1] as string);
-				if (record) {
-					deletePipeline.del(this.hashKey(record.keyHash));
-					if (record.tags?.length) {
-						for (const tag of record.tags) {
-							deletePipeline.srem(this.tagKey(tag.toLowerCase()), id);
-						}
+			const record = result?.[1] ? parseRecord(result[1] as string) : null;
+			// A key moved to another owner since the index was read stays.
+			if (record && record.ownerId !== ownerId) {
+				deletePipeline.srem(this.ownerKey(ownerId), id);
+				continue;
+			}
+			deletePipeline.del(this.key(id));
+			if (result?.[1] && record) {
+				deletePipeline.del(this.hashKey(record.keyHash));
+				if (record.tags?.length) {
+					for (const tag of record.tags) {
+						deletePipeline.srem(this.tagKey(tag.toLowerCase()), id);
 					}
 				}
 			}

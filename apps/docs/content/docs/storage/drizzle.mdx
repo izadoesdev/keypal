@@ -129,6 +129,7 @@ import { apikey } from './schema'
 import { sql } from 'drizzle-orm'
 
 // Query keys directly with Drizzle (fields live in the metadata JSONB column)
+const ownerId = 'user_123'
 const ownerKeys = await db
   .select()
   .from(apikey)

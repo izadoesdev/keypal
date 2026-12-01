@@ -558,6 +558,31 @@ describe("RedisStore", () => {
 		});
 	});
 
+	describe("owner moves", () => {
+		it("keeps a key moved to another owner out of the old owner's results", async () => {
+			const { record } = await keys.create({
+				ownerId: "owner_a",
+				tags: ["prod"],
+			});
+			await store.update(record.id, { ownerId: "owner_b" });
+			// What a racing move leaves behind: the old owner's index still lists it.
+			await redis.sadd("apikey:owner:owner_a", record.id);
+
+			expect(await store.findByTag("prod", "owner_a")).toEqual([]);
+			await store.deleteByOwner("owner_a");
+			expect(await store.findById(record.id)).not.toBeNull();
+		});
+
+		it("repairs a missing owner index entry when the owner update is repeated", async () => {
+			const { record } = await keys.create({ ownerId: "owner_a" });
+			await store.update(record.id, { ownerId: "owner_b" });
+			await redis.srem("apikey:owner:owner_b", record.id);
+
+			await store.update(record.id, { ownerId: "owner_b" });
+			expect(await store.findByOwner("owner_b")).toHaveLength(1);
+		});
+	});
+
 	describe("hash collisions", () => {
 		it("refuses a second record with the same key hash", async () => {
 			const { record } = await keys.create({ ownerId: "user_1" });

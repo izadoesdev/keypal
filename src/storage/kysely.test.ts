@@ -175,7 +175,8 @@ describe("KyselyStore", () => {
 			expect(result?.resources).toEqual(metadata.resources);
 			expect(result?.enabled).toBe(metadata.enabled);
 			expect(result?.expiresAt).toBe(metadata.expiresAt);
-			expect(result?.createdAt).toBe(metadata.createdAt);
+			// keypal sets createdAt itself when a key is created.
+			expect(result?.createdAt).toBe(record.createdAt);
 		});
 	});
 

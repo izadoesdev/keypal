@@ -4,13 +4,15 @@ import type { Storage } from "../types/storage-types";
 
 /** What every store must report from `runAuditLogQueries`. */
 export const EXPECTED_AUDIT_LOG_RESULTS = {
-	recentNewestFirst: ["new", "mid"],
+	recentNewestFirst: ["revoked", "new", "mid"],
+	createdPageNewestFirst: ["new", "mid"],
+	deletedWithEmptyQuery: 0,
 	// 01:00 at +02:00 is 23:00 UTC the day before, so "mid" is past the cutoff.
 	countBeforeOffsetCutoff: 1,
 	deletedOwnerless: 1,
 	countUntilEnd: 2,
 	deletedUntilEnd: 2,
-	remaining: ["new"],
+	remaining: ["revoked", "new"],
 };
 
 /**
@@ -20,9 +22,14 @@ export const EXPECTED_AUDIT_LOG_RESULTS = {
  */
 export async function runAuditLogQueries(store: Storage) {
 	const ownerId = `retention_${Date.now()}`;
-	const log = (name: string, timestamp: string, owner = ownerId): AuditLog => ({
+	const log = (
+		name: string,
+		timestamp: string,
+		owner = ownerId,
+		action: AuditLog["action"] = "created"
+	): AuditLog => ({
 		id: `${ownerId}_${name}`,
-		action: "created",
+		action,
 		keyId: `${ownerId}_key`,
 		ownerId: owner,
 		timestamp,
@@ -32,6 +39,7 @@ export async function runAuditLogQueries(store: Storage) {
 		log("mid", "2024-06-01T00:00:00.000Z"),
 		log("new", "2025-01-01T00:00:00.000Z"),
 		log("ownerless", "2024-01-01T00:00:00.000Z", ""),
+		log("revoked", "2025-06-01T00:00:00.000Z", ownerId, "revoked"),
 	]) {
 		await store.saveLog?.(entry);
 	}
@@ -39,6 +47,14 @@ export async function runAuditLogQueries(store: Storage) {
 	const shortName = (entry: AuditLog) => entry.id.slice(ownerId.length + 1);
 	const endDate = "2024-12-31";
 	const recent = await store.findLogs?.({ ownerId, startDate: "2024-03-01" });
+	// Two filters with a page size: the newest log is "revoked", so paging
+	// before filtering would return too few.
+	const createdPage = await store.findLogs?.({
+		ownerId,
+		action: "created",
+		limit: 2,
+	});
+	const deletedWithEmptyQuery = await store.deleteLogs?.({});
 	const countBeforeOffsetCutoff = await store.countLogs?.({
 		ownerId,
 		endDate: "2024-06-01T01:00:00.000+02:00",
@@ -50,6 +66,8 @@ export async function runAuditLogQueries(store: Storage) {
 
 	return {
 		recentNewestFirst: recent?.map(shortName),
+		createdPageNewestFirst: createdPage?.map(shortName),
+		deletedWithEmptyQuery,
 		countBeforeOffsetCutoff,
 		deletedOwnerless,
 		countUntilEnd,
@@ -65,6 +83,8 @@ export const EXPECTED_UPDATE_RESULTS = {
 	revokeSurvivesUsageWrite: true,
 	clearedName: undefined,
 	missingKeyError: true,
+	ownerMove: { underNewOwner: true, underOldOwner: false },
+	foundByLowercaseTag: true,
 };
 
 /**
@@ -99,6 +119,21 @@ export async function runUpdateChecks(store: Storage) {
 	await store.update(record.id, { name: undefined });
 	const afterClear = await store.findById(record.id);
 
+	const newOwner = `new_owner_${suffix}`;
+	await store.update(record.id, {
+		ownerId: newOwner,
+		tags: ["Prod", "Billing"],
+	});
+	const underNewOwner = (await store.findByOwner(newOwner)).some(
+		(found) => found.id === record.id
+	);
+	const underOldOwner = (await store.findByOwner(record.ownerId)).some(
+		(found) => found.id === record.id
+	);
+	const foundByLowercaseTag = (await store.findByTag("billing")).some(
+		(found) => found.id === record.id
+	);
+
 	const missingKeyError = await store
 		.update(`missing_${suffix}`, { name: "x" })
 		.then(() => false)
@@ -114,5 +149,7 @@ export async function runUpdateChecks(store: Storage) {
 		revokeSurvivesUsageWrite: Boolean(afterRevoke?.revokedAt),
 		clearedName: afterClear?.name,
 		missingKeyError,
+		ownerMove: { underNewOwner, underOldOwner },
+		foundByLowercaseTag,
 	};
 }

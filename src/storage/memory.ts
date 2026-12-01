@@ -9,7 +9,9 @@ import type { Storage } from "../types/storage-types";
 import {
 	calculateLogStats,
 	DEFAULT_QUERY_LIMIT,
+	hasAuditLogFilter,
 	matchesAuditLogQuery,
+	withLowercaseTags,
 } from "./utils";
 
 export class MemoryStore implements Storage {
@@ -19,7 +21,8 @@ export class MemoryStore implements Storage {
 	private readonly tagIndex = new Map<string, Set<string>>();
 	private readonly logs = new Map<string, AuditLog>();
 
-	async save(record: ApiKeyRecord): Promise<void> {
+	async save(input: ApiKeyRecord): Promise<void> {
+		const record = withLowercaseTags(input);
 		if (this.keys.has(record.id)) {
 			throw new Error(`API key with id ${record.id} already exists`);
 		}
@@ -40,9 +43,7 @@ export class MemoryStore implements Storage {
 
 		if (tags) {
 			for (const tag of tags) {
-				const tagKeys = this.tagIndex.get(tag) ?? new Set();
-				tagKeys.add(record.id);
-				this.tagIndex.set(tag, tagKeys);
+				this.indexTag(record.id, tag);
 			}
 		}
 	}
@@ -116,6 +117,7 @@ export class MemoryStore implements Storage {
 		id: string,
 		fields: Partial<ApiKeyMutableFields>
 	): Promise<void> {
+		const changes = withLowercaseTags(fields);
 		const record = this.keys.get(id);
 		if (!record) {
 			throw new Error(`API key with id ${id} not found`);
@@ -123,7 +125,7 @@ export class MemoryStore implements Storage {
 
 		const oldOwnerId = record.ownerId;
 		const oldTags = record.tags;
-		Object.assign(record, fields);
+		Object.assign(record, changes);
 		const newOwnerId = record.ownerId;
 		const newTags = record.tags;
 
@@ -145,18 +147,12 @@ export class MemoryStore implements Storage {
 		if (fields.tags !== undefined) {
 			if (oldTags) {
 				for (const tag of oldTags) {
-					const tagKeys = this.tagIndex.get(tag);
-					tagKeys?.delete(id);
-					if (tagKeys?.size === 0) {
-						this.tagIndex.delete(tag);
-					}
+					this.unindexTag(id, tag);
 				}
 			}
 			if (newTags) {
 				for (const tag of newTags) {
-					const tagKeys = this.tagIndex.get(tag) ?? new Set();
-					tagKeys.add(id);
-					this.tagIndex.set(tag, tagKeys);
+					this.indexTag(id, tag);
 				}
 			}
 		}
@@ -176,11 +172,7 @@ export class MemoryStore implements Storage {
 			}
 			if (tags) {
 				for (const tag of tags) {
-					const tagKeys = this.tagIndex.get(tag);
-					tagKeys?.delete(id);
-					if (tagKeys?.size === 0) {
-						this.tagIndex.delete(tag);
-					}
+					this.unindexTag(id, tag);
 				}
 			}
 		}
@@ -199,11 +191,7 @@ export class MemoryStore implements Storage {
 				this.hashIndex.delete(record.keyHash);
 				if (record.tags) {
 					for (const tag of record.tags) {
-						const tagKeys = this.tagIndex.get(tag);
-						tagKeys?.delete(id);
-						if (tagKeys?.size === 0) {
-							this.tagIndex.delete(tag);
-						}
+						this.unindexTag(id, tag);
 					}
 				}
 				this.keys.delete(id);
@@ -232,6 +220,9 @@ export class MemoryStore implements Storage {
 	}
 
 	async deleteLogs(query: AuditLogQuery): Promise<number> {
+		if (!hasAuditLogFilter(query)) {
+			return 0;
+		}
 		const logsToDelete = this.filterLogs(query);
 		for (const log of logsToDelete) {
 			this.logs.delete(log.id);
@@ -244,6 +235,23 @@ export class MemoryStore implements Storage {
 			(log) => log.ownerId === ownerId
 		);
 		return calculateLogStats(logs);
+	}
+
+	/** Tags are indexed lowercase, as findByTag(s) and the other stores expect. */
+	private indexTag(id: string, tag: string): void {
+		const key = tag.toLowerCase();
+		const ids = this.tagIndex.get(key) ?? new Set();
+		ids.add(id);
+		this.tagIndex.set(key, ids);
+	}
+
+	private unindexTag(id: string, tag: string): void {
+		const key = tag.toLowerCase();
+		const ids = this.tagIndex.get(key);
+		ids?.delete(id);
+		if (ids?.size === 0) {
+			this.tagIndex.delete(key);
+		}
 	}
 
 	private copyOf(id: string): ApiKeyRecord | null {

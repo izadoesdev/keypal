@@ -63,8 +63,8 @@ const result = await keys.verifyFromHeaders(request.headers)
 const result = await keys.verify(request.headers)
 
 if (result.valid) {
-  console.log('Authenticated:', result.record.metadata.ownerId)
-  console.log('Scopes:', result.record.metadata.scopes)
+  console.log('Authenticated:', result.record.ownerId)
+  console.log('Scopes:', result.record.scopes)
 } else {
   console.log('Error:', result.error)
   console.log('Error Code:', result.errorCode)

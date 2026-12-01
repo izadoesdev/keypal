@@ -361,28 +361,13 @@ describe("RedisStore", () => {
 			expect(foundNew2.some((r) => r.id === record.id)).toBe(true);
 		});
 
-		it("should delete hash key when revoking", async () => {
-			const { record } = await keys.create({
-				ownerId: "user_revoke",
-			});
+		it("keeps a revoked key findable so verify reports it as revoked", async () => {
+			const { key, record } = await keys.create({ ownerId: "user_revoke" });
+			await keys.revoke(record.id);
 
-			// Initially hash lookup works
-			const foundBefore = await store.findByHash(record.keyHash);
-			expect(foundBefore).not.toBeNull();
-
-			// Revoke the key
-			await store.update(record.id, {
-				revokedAt: new Date().toISOString(),
-			});
-
-			// After revocation, hash lookup should fail
-			const foundAfter = await store.findByHash(record.keyHash);
-			expect(foundAfter).toBeNull();
-
-			// But the record itself should still exist
-			const recordById = await store.findById(record.id);
-			expect(recordById).not.toBeNull();
-			expect(recordById?.revokedAt).toBeDefined();
+			const found = await store.findByHash(record.keyHash);
+			expect(found?.revokedAt).toBeTruthy();
+			expect((await keys.verify(key)).errorCode).toBe("REVOKED");
 		});
 
 		it("should handle case-insensitive tags", async () => {
@@ -570,6 +555,15 @@ describe("RedisStore", () => {
 			await store.setTtl(record.id, 60);
 			await store.update(record.id, { name: "renamed" });
 			expect(await redis.ttl(`apikey:${record.id}`)).toBeGreaterThan(0);
+		});
+	});
+
+	describe("hash collisions", () => {
+		it("refuses a second record with the same key hash", async () => {
+			const { record } = await keys.create({ ownerId: "user_1" });
+			await expect(store.save({ ...record, id: "other_id" })).rejects.toThrow(
+				"hash collision"
+			);
 		});
 	});
 

@@ -29,7 +29,7 @@ if (keys.isExpired(record)) {
 // Using standalone function
 import { isExpired } from 'keypal'
 
-if (isExpired(record.metadata.expiresAt)) {
+if (isExpired(record.expiresAt)) {
   // Key has expired
 }
 ```

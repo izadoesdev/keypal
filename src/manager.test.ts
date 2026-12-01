@@ -1675,3 +1675,46 @@ describe("ApiKeyManager - review follow-ups", () => {
 		);
 	});
 });
+
+describe("ApiKeyManager - bug hunt fixes", () => {
+	it("rejects key settings that would hang or repeat keys", () => {
+		expect(() => createKeys({ length: -5 })).toThrow("positive integer");
+		expect(() => createKeys({ length: 0 })).toThrow("positive integer");
+		expect(() => createKeys({ length: 1.5 })).toThrow("positive integer");
+		expect(() => createKeys({ alphabet: "" })).toThrow("2 distinct");
+		expect(() => createKeys({ alphabet: "aaaa" })).toThrow("2 distinct");
+	});
+
+	it("revokeAll skips keys that are already revoked", async () => {
+		const keys = createKeys({ prefix: "sk_" });
+		const first = await keys.create({ ownerId: "owner_1" });
+		const second = await keys.create({ ownerId: "owner_1" });
+		await keys.revoke(first.record.id);
+
+		await keys.revokeAll("owner_1");
+		expect((await keys.verify(second.key)).errorCode).toBe(
+			ApiKeyErrorCode.REVOKED
+		);
+	});
+
+	it("rotating a disabled key gives a disabled key", async () => {
+		const keys = createKeys({ prefix: "sk_" });
+		const { record } = await keys.create({ ownerId: "owner_1" });
+		await keys.disable(record.id);
+
+		const rotated = await keys.rotate(record.id);
+		expect((await keys.verify(rotated.key)).errorCode).toBe(
+			ApiKeyErrorCode.DISABLED
+		);
+	});
+
+	it("rotate with expiresAt: null clears the old expiry", async () => {
+		const keys = createKeys({ prefix: "sk_" });
+		const { record } = await keys.create({
+			ownerId: "owner_1",
+			expiresAt: "2999-01-01T00:00:00.000Z",
+		});
+		const rotated = await keys.rotate(record.id, { expiresAt: null });
+		expect(rotated.record.expiresAt).toBeNull();
+	});
+});

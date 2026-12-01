@@ -34,6 +34,19 @@ export function toStoredTimestamp(value: string): string {
 }
 
 /**
+ * Whether a query filters anything. Deleting with an empty query is refused
+ * (it would wipe every log), the same way in every store.
+ */
+export function hasAuditLogFilter(query: AuditLogQuery): boolean {
+	return (
+		query.keyId !== undefined ||
+		query.ownerId !== undefined ||
+		query.action !== undefined ||
+		Boolean(query.startDate || query.endDate)
+	);
+}
+
+/**
  * Whether a log matches a query. An empty-string id is a real filter (logs
  * of keys without an owner), not "any"; an empty date means no bound.
  */
@@ -50,4 +63,11 @@ export function matchesAuditLogQuery(
 		(!query.endDate ||
 			toStoredTimestamp(log.timestamp) <= toStoredTimestamp(query.endDate))
 	);
+}
+
+/** Tags are case-insensitive: every store writes them lowercase. */
+export function withLowercaseTags<T extends { tags?: string[] }>(fields: T): T {
+	return fields.tags
+		? { ...fields, tags: fields.tags.map((tag) => tag.toLowerCase()) }
+		: fields;
 }

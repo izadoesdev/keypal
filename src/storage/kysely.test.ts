@@ -1,6 +1,20 @@
-import { Kysely, PostgresDialect, sql } from "kysely";
+import {
+	Kysely,
+	MysqlDialect,
+	PostgresDialect,
+	SqliteDialect,
+	sql,
+} from "kysely";
 import { Pool } from "pg";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import {
+	afterAll,
+	afterEach,
+	beforeAll,
+	describe,
+	expect,
+	it,
+	vi,
+} from "vitest";
 import { createKeys } from "../manager";
 import type { ApiKeyRecord } from "../types/api-key-types";
 import { ApiKeyErrorCode } from "../types/error-types";
@@ -1320,5 +1334,19 @@ describe("KyselyStore audit logs", () => {
 		expect(logs.find((log) => log.action === "revoked")?.data).toMatchObject({
 			userId: "admin",
 		});
+	});
+});
+
+describe("KyselyStore database detection", () => {
+	it.each([
+		["Postgres", () => new PostgresDialect({ pool: new Pool() })],
+		["MySQL", () => new MysqlDialect({ pool: {} as never })],
+		["SQLite", () => new SqliteDialect({ database: {} as never })],
+	])("detects %s without a provider option", (_name, dialect) => {
+		const warn = vi.spyOn(console, "warn").mockReturnValue(undefined);
+		const lazyDb = new Kysely<KyselyDB>({ dialect: dialect() });
+		new KyselyStore({ db: lazyDb, table: "apikey" });
+		expect(warn).not.toHaveBeenCalled();
+		warn.mockRestore();
 	});
 });

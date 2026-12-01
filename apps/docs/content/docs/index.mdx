@@ -40,7 +40,7 @@ const { key, record } = await keys.create({
 // Verify from headers
 const result = await keys.verify(request.headers)
 if (result.valid) {
-  console.log('Authenticated:', result.record.metadata.ownerId)
+  console.log('Authenticated:', result.record.ownerId)
 }
 ```
 

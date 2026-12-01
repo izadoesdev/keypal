@@ -38,7 +38,7 @@ console.log('Key ID:', record.id)
 const result = await keys.verify(request.headers)
 
 if (result.valid) {
-  console.log('Authenticated:', result.record.metadata.ownerId)
+  console.log('Authenticated:', result.record.ownerId)
 } else {
   console.log('Error:', result.error)
 }

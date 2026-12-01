@@ -64,7 +64,7 @@ const db = new Kysely<Database>({
 
 const keys = createKeys({
   prefix: 'sk_prod_',
-  storage: new KyselyStore({ db, tableName: 'api_keys' }),
+  storage: new KyselyStore({ db, table: 'api_keys' }),
   cache: true,
 })
 ```
@@ -84,7 +84,7 @@ Specify a different table name:
 ```typescript
 const store = new KyselyStore({
   db,
-  tableName: 'custom_api_keys', // Your table name
+  table: 'custom_api_keys', // Your table name
 })
 ```
 

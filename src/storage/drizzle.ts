@@ -5,6 +5,7 @@ import {
 	desc,
 	eq,
 	gte,
+	inArray,
 	lte,
 	or,
 	sql,
@@ -55,16 +56,19 @@ export type DrizzleAdapterConfig = {
 type DatabaseProvider = "pg" | "mysql" | "sqlite";
 
 function detectProvider(db: DrizzleDB): DatabaseProvider {
-	const dbName = db.constructor?.name || "";
+	// Drizzle databases expose their dialect (PgDialect, MySqlDialect,
+	// SQLiteSyncDialect, ...); the class name is a fallback.
+	const names =
+		`${db.dialect?.constructor?.name ?? ""} ${db.constructor?.name ?? ""}`.toLowerCase();
 
-	if (dbName.includes("Pg") || dbName.includes("Postgres")) {
-		return "pg";
-	}
-	if (dbName.includes("MySQL") || dbName.includes("Maria")) {
+	if (["mysql", "maria", "planetscale"].some((name) => names.includes(name))) {
 		return "mysql";
 	}
-	if (dbName.includes("SQLite") || dbName.includes("Sqlite")) {
+	if (["sqlite", "libsql", "d1"].some((name) => names.includes(name))) {
 		return "sqlite";
+	}
+	if (["pg", "postgres"].some((name) => names.includes(name))) {
+		return "pg";
 	}
 
 	logger.warn(
@@ -77,12 +81,6 @@ export function createDrizzleStore(options: DrizzleAdapterConfig): Storage {
 	const { db, table, auditLogTable } = options;
 	const provider = options.provider ?? detectProvider(db);
 
-	if (provider === "mysql" && auditLogTable) {
-		logger.warn(
-			"[Drizzle Store] MySQL detected: RETURNING clause not supported, using fallback queries"
-		);
-	}
-
 	return createAdapterFactory({
 		adapterName: "Drizzle ORM",
 		supportsJSON: provider !== "sqlite",
@@ -90,6 +88,18 @@ export function createDrizzleStore(options: DrizzleAdapterConfig): Storage {
 		schema: options.schema,
 		adapter: (context) => {
 			const { transformApiKeyInput, transformApiKeyOutput } = context;
+			// A query condition for one owner, or undefined where the database can't
+			// query inside the JSON column (MySQL and SQLite) and callers filter.
+			const ownerCondition = (ownerId: string) => {
+				if (context.schema.flattenMetadata) {
+					return eq(table[context.getColumnName("apikey", "ownerId")], ownerId);
+				}
+				return provider === "pg"
+					? arrayContains(table[context.getColumnName("apikey", "metadata")], {
+							ownerId,
+						})
+					: undefined;
+			};
 			const logCondition = (logTable: DrizzleTable, query: AuditLogQuery) =>
 				and(
 					...context
@@ -132,69 +142,57 @@ export function createDrizzleStore(options: DrizzleAdapterConfig): Storage {
 				},
 
 				async findByOwner(ownerId: string): Promise<ApiKeyRecord[]> {
-					let rows: Record<string, unknown>[];
-
-					if (context.schema.flattenMetadata) {
-						const ownerCol = context.getColumnName("apikey", "ownerId");
-						rows = await db
-							.select()
-							.from(table)
-							.where(eq(table[ownerCol], ownerId));
-					} else {
-						const metadataCol = context.getColumnName("apikey", "metadata");
-						rows = await db
-							.select()
-							.from(table)
-							.where(arrayContains(table[metadataCol], { ownerId }));
+					const condition = ownerCondition(ownerId);
+					if (condition) {
+						const rows = await db.select().from(table).where(condition);
+						return rows.map(transformApiKeyOutput);
 					}
-
-					return rows.map(transformApiKeyOutput);
+					// MySQL and SQLite can't query inside the JSON column portably.
+					const rows = await db.select().from(table);
+					return rows
+						.map(transformApiKeyOutput)
+						.filter((record: ApiKeyRecord) => record.ownerId === ownerId);
 				},
 
 				async findByTags(
 					tags: string[],
 					ownerId?: string
 				): Promise<ApiKeyRecord[]> {
-					// biome-ignore lint/suspicious/noExplicitAny: arrayContains returns SQL[]
-					const conditions: any = [];
-
-					if (context.schema.flattenMetadata) {
-						const tagsCol = context.getColumnName("apikey", "tags");
-						const lowercasedTags = tags.map((t) => t.toLowerCase());
-
-						for (const tag of lowercasedTags) {
-							conditions.push(arrayContains(table[tagsCol], [tag]));
-						}
-
-						if (ownerId !== undefined) {
-							const ownerCol = context.getColumnName("apikey", "ownerId");
-							conditions.push(eq(table[ownerCol], ownerId));
-						}
-					} else {
-						const metadataCol = context.getColumnName("apikey", "metadata");
-						if (tags.length > 0) {
-							const lowercasedTags = tags.map((t) => t.toLowerCase());
-							const tagConditions = lowercasedTags.map((tag) =>
-								arrayContains(table[metadataCol], { tags: [tag] })
-							);
-							conditions.push(or(...tagConditions));
-						}
-
-						if (ownerId !== undefined) {
-							conditions.push(arrayContains(table[metadataCol], { ownerId }));
-						}
-					}
-
-					if (conditions.length === 0) {
+					if (tags.length === 0) {
 						return [];
 					}
+					const wanted = tags.map((tag) => tag.toLowerCase());
 
-					const rows = await db
-						.select()
-						.from(table)
-						.where(and(...conditions));
+					if (provider === "pg") {
+						// Any of the tags matches, as on every other store.
+						const tagColumn = context.schema.flattenMetadata
+							? table[context.getColumnName("apikey", "tags")]
+							: table[context.getColumnName("apikey", "metadata")];
+						const tagMatch = or(
+							...wanted.map((tag) =>
+								context.schema.flattenMetadata
+									? arrayContains(tagColumn, [tag])
+									: arrayContains(tagColumn, { tags: [tag] })
+							)
+						);
+						const owner =
+							ownerId === undefined ? undefined : ownerCondition(ownerId);
+						const rows = await db
+							.select()
+							.from(table)
+							.where(and(tagMatch, owner));
+						return rows.map(transformApiKeyOutput);
+					}
 
-					return rows.map(transformApiKeyOutput);
+					const candidates =
+						ownerId === undefined
+							? (await db.select().from(table)).map(transformApiKeyOutput)
+							: await this.findByOwner(ownerId);
+					return candidates.filter((record: ApiKeyRecord) =>
+						(record.tags ?? []).some((tag) =>
+							wanted.includes(tag.toLowerCase())
+						)
+					);
 				},
 
 				findByTag(tag: string, ownerId?: string): Promise<ApiKeyRecord[]> {
@@ -245,14 +243,17 @@ export function createDrizzleStore(options: DrizzleAdapterConfig): Storage {
 				},
 
 				async deleteByOwner(ownerId: string): Promise<void> {
-					if (context.schema.flattenMetadata) {
-						const ownerCol = context.getColumnName("apikey", "ownerId");
-						await db.delete(table).where(eq(table[ownerCol], ownerId));
-					} else {
-						const metadataCol = context.getColumnName("apikey", "metadata");
-						await db
-							.delete(table)
-							.where(arrayContains(table[metadataCol], { ownerId }));
+					const condition = ownerCondition(ownerId);
+					if (condition) {
+						await db.delete(table).where(condition);
+						return;
+					}
+					const ids = (await this.findByOwner(ownerId)).map(
+						(record) => record.id
+					);
+					if (ids.length > 0) {
+						const idCol = context.getColumnName("apikey", "id");
+						await db.delete(table).where(inArray(table[idCol], ids));
 					}
 				},
 

@@ -6,7 +6,7 @@ import type {
 } from "../types/audit-log-types";
 import type { Storage } from "../types/storage-types";
 import { logger } from "../utils/logger";
-import { toStoredTimestamp } from "./utils";
+import { toStoredTimestamp, withLowercaseTags } from "./utils";
 
 /** Column names for the API key table, when they differ from keypal's field names. */
 export type ApiKeyColumnMapping = {
@@ -133,7 +133,7 @@ export function createAdapterFactory(options: AdapterFactoryOptions): Storage {
 		typeof value === "string" ? JSON.parse(value) : value;
 
 	const transformApiKeyInput = (record: ApiKeyRecord): Row => {
-		const fields: Row = { ...record };
+		const fields: Row = withLowercaseTags(record);
 		const row: Row = {
 			[getColumnName("apikey", "id")]: record.id,
 			[getColumnName("apikey", "keyHash")]: record.keyHash,
@@ -204,7 +204,8 @@ export function createAdapterFactory(options: AdapterFactoryOptions): Storage {
 		return Object.fromEntries(columns.map((column) => [column, row[column]]));
 	};
 
-	const metadataPatch = (fields: Partial<ApiKeyMutableFields>) => {
+	const metadataPatch = (changes: Partial<ApiKeyMutableFields>) => {
+		const fields = withLowercaseTags(changes);
 		const set: Row = {};
 		const remove: string[] = [];
 		for (const field of MUTABLE_FIELDS) {

@@ -6,7 +6,7 @@ import {
 	extractKeyFromHeaders,
 	type KeyExtractionOptions,
 } from "./core/extract-key";
-import { generateKey } from "./core/generate";
+import { assertKeyFormat, generateKey } from "./core/generate";
 import { hashKey } from "./core/hash";
 import {
 	hasAllScopes,
@@ -140,6 +140,10 @@ export class ApiKeyManager {
 			alphabet: config.alphabet,
 			salt,
 		};
+		assertKeyFormat(
+			this.config.length ?? DEFAULT_KEY_LENGTH,
+			this.config.alphabet
+		);
 
 		this.maxKeyLength = Math.max(
 			MAX_KEY_LENGTH,
@@ -400,9 +404,14 @@ export class ApiKeyManager {
 		await this.expireRevokedRecord(id);
 	}
 
-	async revokeAll(ownerId: string): Promise<void> {
+	/** Revokes every key of an owner that isn't revoked already. */
+	async revokeAll(ownerId: string, context?: ActionContext): Promise<void> {
 		const records = await this.list(ownerId);
-		await Promise.all(records.map((record) => this.revoke(record.id)));
+		await Promise.all(
+			records
+				.filter((record) => !record.revokedAt)
+				.map((record) => this.revoke(record.id, context))
+		);
 	}
 
 	async enable(id: string, context?: ActionContext): Promise<void> {
@@ -420,14 +429,18 @@ export class ApiKeyManager {
 	): Promise<{ key: string; record: ApiKeyRecord; oldRecord: ApiKeyRecord }> {
 		const oldRecord = await this.findMutableRecord(id);
 
+		// The new key inherits every setting (including being disabled); fields in
+		// `input` replace them, so `expiresAt: null` clears an expiry.
 		const { key, record: newRecord } = await this.create({
+			name: oldRecord.name,
+			description: oldRecord.description,
+			scopes: oldRecord.scopes,
+			resources: oldRecord.resources,
+			expiresAt: oldRecord.expiresAt,
+			tags: oldRecord.tags,
+			enabled: oldRecord.enabled,
+			...input,
 			ownerId: oldRecord.ownerId,
-			name: input?.name ?? oldRecord.name,
-			description: input?.description ?? oldRecord.description,
-			scopes: input?.scopes ?? oldRecord.scopes,
-			resources: input?.resources ?? oldRecord.resources,
-			expiresAt: input?.expiresAt ?? oldRecord.expiresAt,
-			tags: input?.tags ?? oldRecord.tags,
 		});
 
 		await this.storage.update(id, {

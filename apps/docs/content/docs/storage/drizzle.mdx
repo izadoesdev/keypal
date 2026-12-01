@@ -126,13 +126,13 @@ bunx drizzle-kit studio
 
 ```typescript
 import { apikey } from './schema'
-import { eq } from 'drizzle-orm'
+import { sql } from 'drizzle-orm'
 
-// Query keys directly with Drizzle
-const expiredKeys = await db
+// Query keys directly with Drizzle (fields live in the metadata JSONB column)
+const ownerKeys = await db
   .select()
   .from(apikey)
-  .where(eq(apikey.metadata.expiresAt, null))
+  .where(sql`${apikey.metadata}->>'ownerId' = ${ownerId}`)
 ```
 
 ## Supported Databases

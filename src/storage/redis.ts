@@ -10,7 +10,9 @@ import type { Storage } from "../types/storage-types";
 import {
 	calculateLogStats,
 	DEFAULT_QUERY_LIMIT,
+	hasAuditLogFilter,
 	matchesAuditLogQuery,
+	withLowercaseTags,
 } from "./utils";
 
 function isValidApiKeyRecord(data: unknown): data is ApiKeyRecord {
@@ -60,6 +62,13 @@ async function execPipeline(
 }
 
 const MAX_UPDATE_ATTEMPTS = 5;
+
+/** How many id filters (key, owner, action) a log query sets. */
+function filterCount(query: AuditLogQuery): number {
+	return [query.keyId, query.ownerId, query.action].filter(
+		(value) => value !== undefined
+	).length;
+}
 /** Writes ARGV[2] only if the key still holds ARGV[1]. */
 const COMPARE_AND_SET_SCRIPT = `if redis.call("GET", KEYS[1]) == ARGV[1] then redis.call("SET", KEYS[1], ARGV[2], "KEEPTTL") return 1 end return 0`;
 
@@ -126,9 +135,13 @@ export class RedisStore implements Storage {
 		return `${this.prefix}logs:all`;
 	}
 
-	async save(record: ApiKeyRecord): Promise<void> {
+	async save(input: ApiKeyRecord): Promise<void> {
+		const record = withLowercaseTags(input);
 		if (await this.findById(record.id)) {
 			throw new Error(`API key with id ${record.id} already exists`);
+		}
+		if (await this.redis.exists(this.hashKey(record.keyHash))) {
+			throw new Error("API key hash collision detected");
 		}
 
 		const pipeline = this.redis.pipeline();
@@ -171,7 +184,8 @@ export class RedisStore implements Storage {
 		for (const result of results) {
 			if (result[1]) {
 				const record = parseRecord(result[1] as string);
-				if (record) {
+				// Trust the stored owner over the index, which a race can leave stale.
+				if (record?.ownerId === ownerId) {
 					records.push(record);
 				}
 			}
@@ -237,8 +251,8 @@ export class RedisStore implements Storage {
 				throw new Error(`API key with id ${id} not found`);
 			}
 
-			const oldTags = record.tags ?? [];
-			Object.assign(record, fields);
+			const before = { ownerId: record.ownerId, tags: record.tags ?? [] };
+			Object.assign(record, withLowercaseTags(fields));
 			const written = await this.redis.eval(
 				COMPARE_AND_SET_SCRIPT,
 				1,
@@ -247,7 +261,7 @@ export class RedisStore implements Storage {
 				JSON.stringify(record)
 			);
 			if (written === 1) {
-				await this.updateIndexes(record, fields, oldTags);
+				await this.updateIndexes(record, fields, before);
 				return;
 			}
 		}
@@ -257,14 +271,17 @@ export class RedisStore implements Storage {
 	private async updateIndexes(
 		record: ApiKeyRecord,
 		fields: Partial<ApiKeyMutableFields>,
-		oldTags: string[]
+		before: { ownerId: string; tags: string[] }
 	): Promise<void> {
+		// The hash index stays after a revoke, so verify reports REVOKED as on
+		// every other store; setTtl expires it together with the record.
 		const pipeline = this.redis.pipeline();
-		if (fields.revokedAt) {
-			pipeline.del(this.hashKey(record.keyHash));
+		if (fields.ownerId !== undefined && fields.ownerId !== before.ownerId) {
+			pipeline.srem(this.ownerKey(before.ownerId), record.id);
+			pipeline.sadd(this.ownerKey(record.ownerId), record.id);
 		}
 		if (fields.tags !== undefined) {
-			const oldTagsSet = new Set(oldTags.map((t) => t.toLowerCase()));
+			const oldTagsSet = new Set(before.tags.map((t) => t.toLowerCase()));
 			const newTagsSet = new Set(
 				(record.tags ?? []).map((t) => t.toLowerCase())
 			);
@@ -372,15 +389,20 @@ export class RedisStore implements Storage {
 		const limit = query.limit ?? DEFAULT_QUERY_LIMIT;
 
 		const { indexKey, minScore, maxScore } = this.logRange(query);
+		// One index can only page by itself; with more filters, page after
+		// filtering or results go missing.
+		const pageAfterFilter = filterCount(query) > 1;
 
-		const logIds = await this.redis.zrevrangebyscore(
-			indexKey,
-			maxScore,
-			minScore,
-			"LIMIT",
-			offset,
-			limit
-		);
+		const logIds = pageAfterFilter
+			? await this.redis.zrevrangebyscore(indexKey, maxScore, minScore)
+			: await this.redis.zrevrangebyscore(
+					indexKey,
+					maxScore,
+					minScore,
+					"LIMIT",
+					offset,
+					limit
+				);
 
 		if (!logIds.length) {
 			return [];
@@ -402,18 +424,13 @@ export class RedisStore implements Storage {
 			}
 		}
 
-		return logs;
+		return pageAfterFilter ? logs.slice(offset, offset + limit) : logs;
 	}
 
 	async countLogs(query: AuditLogQuery): Promise<number> {
 		const { indexKey, minScore, maxScore } = this.logRange(query);
 
-		const hasMultipleFilters =
-			[query.keyId, query.ownerId, query.action].filter(
-				(value) => value !== undefined
-			).length > 1;
-
-		if (!hasMultipleFilters) {
+		if (filterCount(query) <= 1) {
 			return this.redis.zcount(indexKey, minScore, maxScore);
 		}
 
@@ -426,6 +443,9 @@ export class RedisStore implements Storage {
 	}
 
 	async deleteLogs(query: AuditLogQuery): Promise<number> {
+		if (!hasAuditLogFilter(query)) {
+			return 0;
+		}
 		const logs = await this.findLogs({
 			...query,
 			limit: Number.MAX_SAFE_INTEGER,

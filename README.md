@@ -56,7 +56,7 @@ const { key, record } = await keys.create({
 // Verify from headers
 const result = await keys.verify(request.headers)
 if (result.valid) {
-  console.log('Authenticated:', result.record.metadata.ownerId)
+  console.log('Authenticated:', result.record.ownerId)
 }
 ```
 
@@ -601,7 +601,7 @@ const db = new Kysely({
 
 const keys = createKeys({
   prefix: 'sk_prod_',
-  storage: new KyselyStore({ db, tableName: 'api_keys' }),
+  storage: new KyselyStore({ db, table: 'api_keys' }),
   cache: true,
 })
 ```
@@ -684,7 +684,7 @@ if (!result.valid) {
 }
 
 // Key is valid, proceed with request
-console.log('Authenticated user:', result.record.metadata.ownerId)
+console.log('Authenticated user:', result.record.ownerId)
 ```
 
 ### Handling Storage Errors
@@ -935,7 +935,7 @@ app.post('/api/keys', async (c) => {
       scopes: body.scopes,
       expiresAt: body.expiresAt,
     }, {
-      userId: record.metadata.ownerId,
+      userId: record.ownerId,
       ip: c.req.header('x-forwarded-for'),
       metadata: { action: 'api_create' },
     })
@@ -964,7 +964,7 @@ app.delete('/api/keys/:id', async (c) => {
       return c.json({ error: 'Key not found' }, 404)
     }
     
-    const isOwner = keyToRevoke.metadata.ownerId === record.metadata.ownerId
+    const isOwner = keyToRevoke.ownerId === record.ownerId
     const isAdmin = keys.hasScope(record, 'admin')
     
     if (!isOwner && !isAdmin) {
@@ -972,7 +972,7 @@ app.delete('/api/keys/:id', async (c) => {
     }
     
     await keys.revoke(keyId, {
-      userId: record.metadata.ownerId,
+      userId: record.ownerId,
       ip: c.req.header('x-forwarded-for'),
       metadata: { via: 'api' },
     })

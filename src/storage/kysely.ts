@@ -67,8 +67,11 @@ type DatabaseProvider = "pg" | "mysql" | "sqlite" | "mssql";
  * Detect the database provider from the DB instance
  */
 function detectProvider(db: Kysely<KyselyDB>): DatabaseProvider {
-	const executorName = db.getExecutor?.()?.constructor?.name || "";
-	const dialectName = String(executorName).toLowerCase();
+	// The executor is always a DefaultQueryExecutor; its adapter names the
+	// database (PostgresAdapter, MysqlAdapter, SqliteAdapter, MssqlAdapter).
+	const executor = db.getExecutor?.();
+	const dialectName =
+		`${executor?.adapter?.constructor?.name ?? ""} ${executor?.constructor?.name ?? ""}`.toLowerCase();
 
 	if (dialectName.includes("postgres") || dialectName.includes("pg")) {
 		return "pg";
@@ -150,12 +153,6 @@ function detectProvider(db: Kysely<KyselyDB>): DatabaseProvider {
 export function createKyselyStore(options: KyselyAdapterConfig): Storage {
 	const { db, table, auditLogTable } = options;
 	const provider = options.provider ?? detectProvider(db);
-
-	if (provider === "sqlite") {
-		logger.warn(
-			"[Kysely Store] SQLite detected: JSON queries use TEXT storage, not native JSON"
-		);
-	}
 
 	return createAdapterFactory({
 		adapterName: "Kysely Query Builder",

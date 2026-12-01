@@ -23,7 +23,11 @@
 	@discovery path /.well-known/ai-catalog.json /.well-known/ard.json /.well-known/api-catalog
 	header @discovery Access-Control-Allow-Origin *
 	header /.well-known/agent-skills/*.tar.gz Content-Type application/gzip
+	# Hashed build assets never change; everything else revalidates with its ETag.
 	header /_astro/* Cache-Control "public, max-age=31536000, immutable"
+	@revalidate not path /_astro/* /og/*
+	header @revalidate Cache-Control "public, max-age=0, must-revalidate"
+	header /og/* Cache-Control "public, max-age=86400"
 	header / Link "</.well-known/api-catalog>; rel=\"api-catalog\", </llms.txt>; rel=\"describedby\"; type=\"text/plain\", </index.md>; rel=\"alternate\"; type=\"text/markdown\""
 
 	try_files {path} {path}/index.html {path}.html

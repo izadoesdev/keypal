@@ -45,7 +45,9 @@ export function matchesAuditLogQuery(
 		(query.keyId === undefined || log.keyId === query.keyId) &&
 		(query.ownerId === undefined || log.ownerId === query.ownerId) &&
 		(query.action === undefined || log.action === query.action) &&
-		(!query.startDate || log.timestamp >= toStoredTimestamp(query.startDate)) &&
-		(!query.endDate || log.timestamp <= toStoredTimestamp(query.endDate))
+		(!query.startDate ||
+			toStoredTimestamp(log.timestamp) >= toStoredTimestamp(query.startDate)) &&
+		(!query.endDate ||
+			toStoredTimestamp(log.timestamp) <= toStoredTimestamp(query.endDate))
 	);
 }

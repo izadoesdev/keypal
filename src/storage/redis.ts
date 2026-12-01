@@ -205,11 +205,14 @@ export class RedisStore implements Storage {
 		}
 		const results = await execPipeline(pipeline, "findByTags");
 
+		// Tag indexes are updated after the record, so a race can leave a stale
+		// entry; trust only records whose stored tags still match.
+		const wanted = new Set(tags.map((t) => t.toLowerCase()));
 		const records: ApiKeyRecord[] = [];
 		for (const result of results) {
 			if (result[1]) {
 				const record = parseRecord(result[1] as string);
-				if (record) {
+				if (record?.tags?.some((tag) => wanted.has(tag.toLowerCase()))) {
 					records.push(record);
 				}
 			}

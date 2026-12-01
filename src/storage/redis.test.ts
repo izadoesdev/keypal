@@ -564,6 +564,17 @@ describe("RedisStore", () => {
 		});
 	});
 
+	describe("tag index drift", () => {
+		it("ignores a tag index entry the record no longer has", async () => {
+			const { record } = await keys.create({ ownerId: "user_1", tags: ["a"] });
+			// What a lost race between two tag updates leaves behind.
+			await redis.sadd("apikey:tag:b", record.id);
+
+			expect(await store.findByTag("b")).toEqual([]);
+			expect(await store.findByTag("a")).toHaveLength(1);
+		});
+	});
+
 	describe("audit logs", () => {
 		it("filters, orders and purges audit logs like every store", async () => {
 			expect(await runAuditLogQueries(store)).toEqual(

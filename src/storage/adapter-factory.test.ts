@@ -42,7 +42,11 @@ function rowStore(
 				findById: () =>
 					Promise.resolve(rows[0] ? ctx.transformApiKeyOutput(rows[0]) : null),
 				findByHash: notUsed,
-				findByOwner: notUsed,
+				// A regular method that reaches a sibling through `this`, so taking it
+				// off the store only works if the factory binds it.
+				findByOwner(ownerId: string) {
+					return this.findById(ownerId).then((found) => (found ? [found] : []));
+				},
 				findByTags: notUsed,
 				findByTag: notUsed,
 				update: notUsed,
@@ -109,10 +113,10 @@ describe("createAdapterFactory", () => {
 	it("keeps methods working when taken off the store", async () => {
 		const { store } = rowStore(true);
 		await store.save(record);
-		const { findById } = store;
-		expect(await findById(record.id)).toMatchObject({ id: record.id });
-		const { findById: fromClass } = new AdapterStore(store);
-		expect(await fromClass(record.id)).toMatchObject({ id: record.id });
+		const { findByOwner } = store;
+		expect(await findByOwner(record.id)).toHaveLength(1);
+		const { findByOwner: fromClass } = new AdapterStore(store);
+		expect(await fromClass(record.id)).toHaveLength(1);
 	});
 
 	it("logs ids instead of full records when debugLogs is on", async () => {

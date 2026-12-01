@@ -490,7 +490,9 @@ export class ApiKeyManager {
 			return;
 		}
 		if (this.usageTrackingIntervalMs > 0) {
-			this.makeRoomForUsageDeadline(now);
+			this.dropUsageDeadlines(now);
+			// Re-inserting keeps the map ordered by deadline, oldest first.
+			this.usageWrittenUntil.delete(id);
 			this.usageWrittenUntil.set(id, now + this.usageTrackingIntervalMs);
 		}
 		this.updateLastUsed(id).catch((error) => {
@@ -500,21 +502,16 @@ export class ApiKeyManager {
 		});
 	}
 
-	/** Drops expired deadlines, then the oldest one, so the map stays bounded. */
-	private makeRoomForUsageDeadline(now: number): void {
-		if (this.usageWrittenUntil.size < MAX_TRACKED_USAGE_KEYS) {
-			return;
-		}
+	/**
+	 * Drops expired deadlines from the front of the deadline-ordered map, plus
+	 * the oldest live one when full, so cleanup stays cheap and the map bounded.
+	 */
+	private dropUsageDeadlines(now: number): void {
 		for (const [id, until] of this.usageWrittenUntil) {
-			if (until <= now) {
-				this.usageWrittenUntil.delete(id);
+			if (until > now && this.usageWrittenUntil.size < MAX_TRACKED_USAGE_KEYS) {
+				return;
 			}
-		}
-		if (this.usageWrittenUntil.size >= MAX_TRACKED_USAGE_KEYS) {
-			const oldest = this.usageWrittenUntil.keys().next().value;
-			if (oldest !== undefined) {
-				this.usageWrittenUntil.delete(oldest);
-			}
+			this.usageWrittenUntil.delete(id);
 		}
 	}
 

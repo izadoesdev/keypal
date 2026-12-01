@@ -414,6 +414,22 @@ describe("MemoryStore", () => {
 });
 
 describe("MemoryStore audit logs", () => {
+	it("compares stored timestamps with an offset as instants", async () => {
+		const store = new MemoryStore();
+		const timestamp = "2024-06-01T01:00:00.000+02:00";
+		await store.saveLog({
+			id: "log_1",
+			action: "created",
+			keyId: "key_1",
+			ownerId: "owner_1",
+			timestamp,
+		});
+		expect(await store.countLogs({ endDate: timestamp })).toBe(1);
+		expect(await store.countLogs({ endDate: "2024-05-31T22:59:59.000Z" })).toBe(
+			0
+		);
+	});
+
 	it("filters, orders and purges audit logs like every store", async () => {
 		expect(await runAuditLogQueries(new MemoryStore())).toEqual(
 			EXPECTED_AUDIT_LOG_RESULTS

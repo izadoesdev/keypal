@@ -1718,3 +1718,104 @@ describe("ApiKeyManager - bug hunt fixes", () => {
 		expect(rotated.record.expiresAt).toBeNull();
 	});
 });
+
+describe("ApiKeyManager - verifying against an app's own table", () => {
+	// Shaped like a typical app row: Date columns, app-specific fields, no
+	// keypal metadata column.
+	type AppKeyRow = {
+		id: string;
+		keyHash: string;
+		organizationId: string | null;
+		scopes: string[];
+		enabled: boolean;
+		expiresAt: Date | null;
+		revokedAt: Date | null;
+	};
+
+	function appTable(withUpdate = true) {
+		const rows = new Map<string, AppKeyRow>();
+		const lastUsed = new Map<string, string>();
+		const lookup = {
+			findByHash: (hash: string) =>
+				Promise.resolve(
+					[...rows.values()].find((row) => row.keyHash === hash) ?? null
+				),
+			...(withUpdate && {
+				update: (id: string, fields: { lastUsedAt: string }) => {
+					lastUsed.set(id, fields.lastUsedAt);
+					return Promise.resolve();
+				},
+			}),
+		};
+		const keys = createKeys({ prefix: "app_", storage: lookup });
+		const issue = (overrides: Partial<AppKeyRow> = {}) => {
+			const secret = keys.generateKey();
+			const row: AppKeyRow = {
+				id: `key_${rows.size}`,
+				keyHash: keys.hashKey(secret),
+				organizationId: "org_1",
+				scopes: ["read:data"],
+				enabled: true,
+				expiresAt: null,
+				revokedAt: null,
+				...overrides,
+			};
+			rows.set(row.id, row);
+			return { secret, row };
+		};
+		return { keys, issue, lastUsed };
+	}
+
+	it("verifies and returns the app's own row type", async () => {
+		const { keys, issue } = appTable();
+		const { secret } = issue();
+
+		const result = await keys.verify(new Headers({ "x-api-key": secret }));
+		const organizationId: string | null | undefined =
+			result.record?.organizationId;
+		expect(result.valid).toBe(true);
+		expect(organizationId).toBe("org_1");
+		expect(result.record && keys.hasScope(result.record, "read:data")).toBe(
+			true
+		);
+	});
+
+	it("applies keypal's status rules to Date columns", async () => {
+		const { keys, issue } = appTable();
+		const past = new Date("2020-01-01T00:00:00.000Z");
+		const revoked = issue({ revokedAt: past, expiresAt: past });
+		const expired = issue({ expiresAt: past });
+		const disabled = issue({ enabled: false });
+
+		expect((await keys.verify(revoked.secret)).errorCode).toBe(
+			ApiKeyErrorCode.REVOKED
+		);
+		expect((await keys.verify(expired.secret)).errorCode).toBe(
+			ApiKeyErrorCode.EXPIRED
+		);
+		expect((await keys.verify(disabled.secret)).errorCode).toBe(
+			ApiKeyErrorCode.DISABLED
+		);
+		expect((await keys.verify("app_unknown")).errorCode).toBe(
+			ApiKeyErrorCode.INVALID_KEY
+		);
+	});
+
+	it("tracks usage only when the lookup can update", async () => {
+		const withUpdate = appTable(true);
+		const used = withUpdate.issue();
+		await withUpdate.keys.verify(used.secret);
+		expect(withUpdate.lastUsed.has(used.row.id)).toBe(true);
+
+		const readOnly = appTable(false);
+		const { secret } = readOnly.issue();
+		expect((await readOnly.keys.verify(secret)).valid).toBe(true);
+	});
+
+	it("leaves managing keys to the app", async () => {
+		const { keys } = appTable();
+		await expect(keys.create({ ownerId: "org_1" })).rejects.toMatchObject({
+			code: ApiKeyErrorCode.STORAGE_NOT_SUPPORTED,
+		});
+	});
+});

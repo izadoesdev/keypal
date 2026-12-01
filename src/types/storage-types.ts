@@ -78,3 +78,26 @@ export type DrizzleColumnMapping = {
 	/** Column name for the metadata JSONB (default: 'metadata') */
 	metadata?: string;
 };
+
+/** The fields verify reads from a stored key. Any row with them can be verified. */
+export type VerifiableKey = {
+	id: string;
+	keyHash: string;
+	enabled?: boolean | null;
+	expiresAt?: Date | string | null;
+	revokedAt?: Date | string | null;
+};
+
+/**
+ * A read-only way to find keys, for apps that keep keys in their own table.
+ * `verify` runs keypal's full checks against the rows it returns and hands
+ * them back with their own type; managing keys (create, revoke, ...) stays
+ * with the app and throws STORAGE_NOT_SUPPORTED.
+ */
+export type KeyLookup<TKey extends VerifiableKey = ApiKeyRecord> = {
+	findByHash(keyHash: string): Promise<TKey | null>;
+	/** Lets the verify cache re-read a key by id; without it the cache is skipped. */
+	findById?(id: string): Promise<TKey | null>;
+	/** Receives `{ lastUsedAt }` writes; without it usage tracking is off. */
+	update?(id: string, fields: { lastUsedAt: string }): Promise<void>;
+};

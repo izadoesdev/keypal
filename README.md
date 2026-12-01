@@ -37,6 +37,27 @@ The core has no storage dependencies. Install the client for the storage adapter
 | Prisma | `keypal/prisma` | `@prisma/client` |
 | Kysely | `keypal/kysely` | `kysely` |
 
+## Verify Keys Stored in Your Own Table
+
+Already have an API keys table? Pass a lookup instead of a storage adapter. `verify` runs keypal's checks (header extraction, prefix and length, hashing, revoked/expired/disabled, usage tracking) against your rows and returns them with their own type:
+
+```typescript
+const keys = createKeys({
+  prefix: 'sk_',
+  storage: {
+    // Any row with id, keyHash, enabled, expiresAt and revokedAt works (Date or ISO string).
+    findByHash: (keyHash) => db.query.apiKeys.findFirst({ where: { keyHash } }),
+    // Optional: lets keypal write lastUsedAt (at most once per key per usageTrackingInterval).
+    update: (id, { lastUsedAt }) => db.update(apiKeys).set({ lastUsedAt: new Date(lastUsedAt) }).where(eq(apiKeys.id, id)),
+  },
+})
+
+const { valid, record, errorCode } = await keys.verify(request.headers)
+// record is your row type, e.g. record.organizationId
+```
+
+Creating and revoking keys stays in your code (`keys.generateKey()` and `keys.hashKey()` give you the secret and the hash to store); keypal's management methods throw `STORAGE_NOT_SUPPORTED` in this mode.
+
 ## Quick Start
 
 ```typescript

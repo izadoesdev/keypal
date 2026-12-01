@@ -32,12 +32,12 @@ import {
 	createErrorResult,
 } from "./types/error-types";
 import type { PermissionScope } from "./types/permissions-types";
-import type { Storage } from "./types/storage-types";
+import type { KeyLookup, Storage, VerifiableKey } from "./types/storage-types";
 import { logger } from "./utils/logger";
 
-export type VerifyResult = {
+export type VerifyResult<TKey extends VerifiableKey = ApiKeyRecord> = {
 	valid: boolean;
-	record?: ApiKeyRecord;
+	record?: TKey;
 	error?: string;
 	errorCode?: ApiKeyErrorCode;
 };
@@ -104,7 +104,37 @@ function moveToEnd(
 	times.set(id, until);
 }
 
-export class ApiKeyManager {
+/** The fields scope checks read, so any row with them can be checked. */
+type ScopedKey = Pick<ApiKeyRecord, "scopes" | "resources">;
+
+function isFullStorage(storage: unknown): storage is Storage {
+	return (
+		typeof storage === "object" &&
+		storage !== null &&
+		"save" in storage &&
+		typeof storage.save === "function"
+	);
+}
+
+const notSupported = () =>
+	Promise.reject(createApiKeyError(ApiKeyErrorCode.STORAGE_NOT_SUPPORTED));
+
+/** Stands in for Storage when an app verifies against its own table. */
+const UNSUPPORTED_STORAGE: Storage = {
+	save: notSupported,
+	findByHash: notSupported,
+	findById: notSupported,
+	findByOwner: notSupported,
+	findByTags: notSupported,
+	findByTag: notSupported,
+	update: notSupported,
+	delete: notSupported,
+	deleteByOwner: notSupported,
+};
+
+export class ApiKeyManager<TKey extends VerifiableKey = ApiKeyRecord> {
+	/** Where verify reads keys: the storage itself, or an app's own KeyLookup. */
+	private readonly keyLookup: KeyLookup<TKey>;
 	private readonly config: Config;
 	private readonly maxKeyLength: number;
 	private readonly storage: Storage;
@@ -128,7 +158,8 @@ export class ApiKeyManager {
 	private readonly defaultContext?: ActionContext;
 	private readonly impliedScopes?: ScopeCheckOptions["impliedScopes"];
 
-	constructor(config: ConfigInput = {}) {
+	constructor(config: ConfigInput<TKey> = {}) {
+		let lookup: KeyLookup<TKey> | undefined;
 		const salt = config.salt
 			? hashKey(config.salt, { algorithm: "sha256" })
 			: "";
@@ -151,7 +182,6 @@ export class ApiKeyManager {
 		);
 		this.revokedKeyTtl =
 			config.revokedKeyTtl ?? DEFAULT_REVOKED_KEY_TTL_SECONDS;
-		this.autoTrackUsage = config.autoTrackUsage ?? true;
 		this.usageTrackingIntervalMs =
 			(config.usageTrackingInterval ??
 				DEFAULT_USAGE_TRACKING_INTERVAL_SECONDS) * MS_PER_SECOND;
@@ -173,11 +203,21 @@ export class ApiKeyManager {
 				client: config.redis as Redis,
 			});
 			this.storage = this.redisStore;
-		} else if (config.storage && typeof config.storage === "object") {
+		} else if (isFullStorage(config.storage)) {
 			this.storage = config.storage;
+		} else if (config.storage && typeof config.storage === "object") {
+			// A KeyLookup: verify reads the app's own table; managing keys there
+			// stays with the app.
+			this.storage = UNSUPPORTED_STORAGE;
+			lookup = config.storage;
 		} else {
 			this.storage = new MemoryStore();
 		}
+		// A full Storage returns ApiKeyRecords, which are VerifiableKeys; TKey is
+		// ApiKeyRecord unless the app passed its own KeyLookup.
+		this.keyLookup = lookup ?? (this.storage as unknown as KeyLookup<TKey>);
+		this.autoTrackUsage =
+			(config.autoTrackUsage ?? true) && Boolean(this.keyLookup.update);
 
 		this.cacheTtl = config.cacheTtl ?? 60;
 		this.extractionOptions = {
@@ -264,7 +304,7 @@ export class ApiKeyManager {
 	async verify(
 		keyOrHeader: string | Record<string, string | undefined> | Headers,
 		options: VerifyOptions = {}
-	): Promise<VerifyResult> {
+	): Promise<VerifyResult<TKey>> {
 		let key: string | null;
 
 		if (typeof keyOrHeader === "string") {
@@ -296,9 +336,12 @@ export class ApiKeyManager {
 		// A cached id is re-checked against the stored record, so a key disabled,
 		// revoked or rotated elsewhere stops working at once. If the id no longer
 		// holds this key, the key may have been re-saved under a new id.
-		let record = cachedId ? await this.storage.findById(cachedId) : null;
+		let record =
+			cachedId && this.keyLookup.findById
+				? await this.keyLookup.findById(cachedId)
+				: null;
 		if (record?.keyHash !== keyHash) {
-			record = await this.storage.findByHash(keyHash);
+			record = await this.keyLookup.findByHash(keyHash);
 		}
 
 		// Failed checks clear the cached id so the next verify starts fresh;
@@ -566,9 +609,10 @@ export class ApiKeyManager {
 	}
 
 	async updateLastUsed(id: string): Promise<void> {
-		await this.storage.update(id, {
-			lastUsedAt: new Date().toISOString(),
-		});
+		if (!this.keyLookup.update) {
+			throw createApiKeyError(ApiKeyErrorCode.STORAGE_NOT_SUPPORTED);
+		}
+		await this.keyLookup.update(id, { lastUsedAt: new Date().toISOString() });
 	}
 
 	private async logAction(
@@ -654,12 +698,12 @@ export class ApiKeyManager {
 		}
 	}
 
-	isExpired(record: ApiKeyRecord): boolean {
+	isExpired(record: Pick<VerifiableKey, "expiresAt">): boolean {
 		return isExpired(record.expiresAt);
 	}
 
 	hasScope(
-		record: ApiKeyRecord,
+		record: ScopedKey,
 		scope: PermissionScope,
 		options?: ScopeCheckOptions
 	): boolean {
@@ -667,7 +711,7 @@ export class ApiKeyManager {
 	}
 
 	hasAnyScope(
-		record: ApiKeyRecord,
+		record: ScopedKey,
 		requiredScopes: PermissionScope[],
 		options?: ScopeCheckOptions
 	): boolean {
@@ -679,7 +723,7 @@ export class ApiKeyManager {
 	}
 
 	hasAllScopes(
-		record: ApiKeyRecord,
+		record: ScopedKey,
 		requiredScopes: PermissionScope[],
 		options?: ScopeCheckOptions
 	): boolean {
@@ -692,7 +736,7 @@ export class ApiKeyManager {
 
 	/** The record's resources and the configured implications, unless the caller overrides them. */
 	private scopeOptions(
-		record: ApiKeyRecord,
+		record: ScopedKey,
 		options?: ScopeCheckOptions
 	): ScopeCheckOptions {
 		return {
@@ -705,13 +749,13 @@ export class ApiKeyManager {
 	async verifyFromHeaders(
 		headers: Record<string, string | undefined> | Headers,
 		options?: VerifyOptions
-	): Promise<ApiKeyRecord | null> {
+	): Promise<TKey | null> {
 		const result = await this.verify(headers, options);
 		return result.valid ? (result.record ?? null) : null;
 	}
 
 	checkResourceScope(
-		record: ApiKeyRecord | null,
+		record: ScopedKey | null,
 		resourceType: string,
 		resourceId: string,
 		scope: PermissionScope
@@ -725,7 +769,7 @@ export class ApiKeyManager {
 	}
 
 	checkResourceAnyScope(
-		record: ApiKeyRecord | null,
+		record: ScopedKey | null,
 		resourceType: string,
 		resourceId: string,
 		scopes: PermissionScope[]
@@ -739,7 +783,7 @@ export class ApiKeyManager {
 	}
 
 	checkResourceAllScopes(
-		record: ApiKeyRecord | null,
+		record: ScopedKey | null,
 		resourceType: string,
 		resourceId: string,
 		scopes: PermissionScope[]
@@ -753,6 +797,13 @@ export class ApiKeyManager {
 	}
 }
 
-export function createKeys(config: ConfigInput = {}): ApiKeyManager {
+/** Keys verified against the app's own table: verify returns its rows. */
+export function createKeys<TKey extends VerifiableKey>(
+	config: ConfigInput<TKey> & { storage: KeyLookup<TKey> }
+): ApiKeyManager<TKey>;
+export function createKeys(config?: ConfigInput): ApiKeyManager;
+export function createKeys<TKey extends VerifiableKey = ApiKeyRecord>(
+	config: ConfigInput<TKey> = {}
+): ApiKeyManager<TKey> {
 	return new ApiKeyManager(config);
 }

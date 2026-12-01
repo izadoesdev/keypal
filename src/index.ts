@@ -1,27 +1,26 @@
-// biome-ignore lint/performance/noBarrelFile: This is a public API
+/** biome-ignore-all lint/performance/noBarrelFile: this file is the package's public API */
 
-export { getExpirationTime, getKeyStatus, isExpired } from "./core/expiration";
+export type { Cache, MemoryCacheOptions, RedisClient } from "./core/cache";
+export { MemoryCache, RedisCache } from "./core/cache";
 export type { KeyLifecycleFields, KeyStatus } from "./core/expiration";
+export { getExpirationTime, getKeyStatus, isExpired } from "./core/expiration";
 export { extractKeyFromHeaders, hasApiKey } from "./core/extract-key";
+export type { GenerateKeyOptions } from "./core/generate";
+export { generateKey } from "./core/generate";
+export type { HashAlgorithm, HashKeyOptions } from "./core/hash";
+export { hashKey } from "./core/hash";
+export { createResourceBuilder, ResourceBuilder } from "./core/resources";
+export type { ScopeCheckOptions } from "./core/scopes";
 export {
 	hasAllScopes,
-	hasAnyScope,
-	hasScope,
 	// Deprecated — use hasScope/hasAnyScope/hasAllScopes with options.resources
 	hasAllScopesWithResources,
+	hasAnyScope,
 	hasAnyScopeWithResources,
+	hasScope,
 	hasScopeWithResources,
 } from "./core/scopes";
-export type { ScopeCheckOptions } from "./core/scopes";
-export { ResourceBuilder, createResourceBuilder } from "./core/resources";
-export { generateKey } from "./core/generate";
-export type { GenerateKeyOptions } from "./core/generate";
-export { hashKey } from "./core/hash";
-export type { HashAlgorithm, HashKeyOptions } from "./core/hash";
 export { validateKey } from "./core/validate";
-
-export { MemoryCache, RedisCache } from "./core/cache";
-export type { Cache, MemoryCacheOptions, RedisClient } from "./core/cache";
 
 export type { ApiKeyManager, VerifyOptions, VerifyResult } from "./manager";
 export { createKeys } from "./manager";
@@ -43,4 +42,9 @@ export type { Config, ConfigInput } from "./types/config-types";
 export type { ApiKeyError } from "./types/error-types";
 export { ApiKeyErrorCode, createApiKeyError } from "./types/error-types";
 export type { Permission, PermissionScope } from "./types/permissions-types";
-export type { Storage, StorageOptions } from "./types/storage-types";
+export type {
+	KeyLookup,
+	Storage,
+	StorageOptions,
+	VerifiableKey,
+} from "./types/storage-types";

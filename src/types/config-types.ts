@@ -1,6 +1,7 @@
 import type { Cache, RedisClient } from "../core/cache";
+import type { ApiKeyRecord } from "./api-key-types";
 import type { ActionContext } from "./audit-log-types";
-import type { Storage } from "./storage-types";
+import type { KeyLookup, Storage, VerifiableKey } from "./storage-types";
 
 /** The resolved key settings a manager hashes and generates with. */
 export type Config = {
@@ -25,7 +26,7 @@ export type Config = {
  * });
  * ```
  */
-export type ConfigInput = {
+export type ConfigInput<TKey extends VerifiableKey = ApiKeyRecord> = {
 	/**
 	 * Prefix for all generated API keys (e.g., "sk_live_", "sk_test_")
 	 * @example "sk_live_"
@@ -62,9 +63,11 @@ export type ConfigInput = {
 	 * - "memory": In-memory storage (default, not persistent)
 	 * - "redis": Redis storage (requires redis client)
 	 * - Custom Storage object: Use your own storage implementation
+	 * - KeyLookup (`{ findByHash, findById?, update? }`): verify keys kept in
+	 *   your own table; verify returns your rows with their type
 	 * @default "memory"
 	 */
-	storage?: Storage | "memory" | "redis";
+	storage?: Storage | KeyLookup<TKey> | "memory" | "redis";
 
 	/**
 	 * Caching strategy for verified keys

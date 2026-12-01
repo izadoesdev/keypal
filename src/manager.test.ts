@@ -1354,17 +1354,19 @@ describe("ApiKeyManager - verify re-checks the stored record", () => {
 		const { key, record } = await keys.create({ ownerId: "user_1" });
 		// Warm the cache so the next verify goes through the cached path.
 		await keys.verify(key);
-		return { keys, storage, key, record };
+		const findById = vi.spyOn(storage, "findById");
+		return { keys, storage, key, record, findById };
 	}
 
 	// Changes written straight to storage stand in for another server or an
 	// admin tool, which cannot clear this process's cache.
 	it("rejects a cached key disabled elsewhere", async () => {
-		const { keys, storage, key, record } = await cachedKey();
+		const { keys, storage, key, record, findById } = await cachedKey();
 		await storage.update(record.id, { enabled: false });
 		const result = await keys.verify(key);
 		expect(result.valid).toBe(false);
 		expect(result.errorCode).toBe(ApiKeyErrorCode.DISABLED);
+		expect(findById).toHaveBeenCalledWith(record.id);
 	});
 
 	it("rejects a cached key revoked elsewhere", async () => {
@@ -1511,5 +1513,66 @@ describe("ApiKeyManager - key length guard", () => {
 		const keys = createKeys({ prefix: "sk_", length: 600 });
 		const { key } = await keys.create({ ownerId: "user_1" });
 		expect((await keys.verify(key)).valid).toBe(true);
+	});
+});
+
+describe("ApiKeyManager - review follow-ups", () => {
+	it("verifies a raw key whose configured prefix looks like a Bearer scheme", async () => {
+		const keys = createKeys({ prefix: "bearer " });
+		const { key } = await keys.create({ ownerId: "user_1" });
+		expect((await keys.verify(key)).valid).toBe(true);
+		expect((await keys.verify(`Bearer ${key}`)).valid).toBe(true);
+	});
+
+	it("finds a key re-saved under a new id despite a cached old id", async () => {
+		const storage = new MemoryStore();
+		const keys = createKeys({ prefix: "sk_", cache: true, storage });
+		const { key, record } = await keys.create({ ownerId: "user_1" });
+		await keys.verify(key);
+		await storage.delete(record.id);
+		await storage.save({ ...record, id: "moved" });
+
+		const result = await keys.verify(key);
+		expect(result.valid).toBe(true);
+		expect(result.record?.id).toBe("moved");
+	});
+
+	it("returns the storage result when clearing the cache fails", async () => {
+		const cache = new MemoryCache();
+		cache.del = vi.fn().mockRejectedValue(new Error("cache down"));
+		const storage = new MemoryStore();
+		const keys = createKeys({ prefix: "sk_", cache, storage });
+		const { key, record } = await keys.create({ ownerId: "user_1" });
+		await storage.update(record.id, { enabled: false });
+
+		expect((await keys.verify(key)).errorCode).toBe(ApiKeyErrorCode.DISABLED);
+		expect((await keys.verify(key, { skipCache: true })).errorCode).toBe(
+			ApiKeyErrorCode.DISABLED
+		);
+	});
+
+	it("retries a failed lastUsedAt write on the next verify", async () => {
+		const storage = new MemoryStore();
+		const keys = createKeys({ prefix: "sk_", storage });
+		const { key } = await keys.create({ ownerId: "user_1" });
+		const update = vi
+			.spyOn(storage, "update")
+			.mockRejectedValueOnce(new Error("storage down"));
+
+		await keys.verify(key);
+		await vi.waitFor(() => expect(update).toHaveBeenCalledTimes(1));
+		await keys.verify(key);
+		await vi.waitFor(() => expect(update).toHaveBeenCalledTimes(2));
+	});
+
+	it("refuses a cache-only Redis client for Redis storage", () => {
+		const cacheOnly = {
+			get: () => Promise.resolve(null),
+			setex: () => Promise.resolve("OK"),
+			del: () => Promise.resolve(0),
+		};
+		expect(() => createKeys({ storage: "redis", redis: cacheOnly })).toThrow(
+			"needs an ioredis client"
+		);
 	});
 });

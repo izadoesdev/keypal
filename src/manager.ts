@@ -131,8 +131,13 @@ export class ApiKeyManager {
 			if (!config.redis) {
 				throw new Error('Redis client required when storage is "redis"');
 			}
+			if (!("pipeline" in config.redis)) {
+				throw new Error(
+					'[keypal] storage: "redis" needs an ioredis client; a cache-only client is not enough'
+				);
+			}
 			this.redisStore = new RedisStore({
-				// Config.redis is typed structurally; it is documented as an ioredis client.
+				// Checked above for the pipeline support RedisStore relies on.
 				client: config.redis as Redis,
 			});
 			this.storage = this.redisStore;
@@ -203,8 +208,8 @@ export class ApiKeyManager {
 	}
 
 	/** The key id a previous verify cached, or null when there is no usable entry. */
-	private async readCachedId(cacheKey: string): Promise<string | null> {
-		const cached = await this.cache?.get(cacheKey);
+	private async readCachedId(keyHash: string): Promise<string | null> {
+		const cached = await this.cache?.get(`apikey:${keyHash}`);
 		if (!cached) {
 			return null;
 		}
@@ -220,7 +225,7 @@ export class ApiKeyManager {
 				error
 			);
 		}
-		await this.cache?.del(cacheKey);
+		await this.forgetCachedKey(keyHash, "read");
 		return null;
 	}
 
@@ -231,7 +236,12 @@ export class ApiKeyManager {
 		let key: string | null;
 
 		if (typeof keyOrHeader === "string") {
-			key = keyOrHeader.trim().replace(BEARER_PREFIX_REGEX, "");
+			const trimmed = keyOrHeader.trim();
+			// A configured prefix such as "bearer_" is part of the key, not a scheme.
+			key =
+				this.config.prefix && trimmed.startsWith(this.config.prefix)
+					? trimmed
+					: trimmed.replace(BEARER_PREFIX_REGEX, "");
 		} else {
 			key = this.extractKey(keyOrHeader, options);
 		}
@@ -248,31 +258,34 @@ export class ApiKeyManager {
 		}
 
 		const keyHash = this.hashKey(key);
-		const cacheKey = `apikey:${keyHash}`;
 		const useCache = Boolean(this.cache) && !options.skipCache;
-
-		const cachedId = useCache ? await this.readCachedId(cacheKey) : null;
-		const record = cachedId
-			? await this.storage.findById(cachedId)
-			: await this.storage.findByHash(keyHash);
+		const cachedId = useCache ? await this.readCachedId(keyHash) : null;
 
 		// A cached id is re-checked against the stored record, so a key disabled,
-		// revoked or rotated elsewhere stops working at once.
+		// revoked or rotated elsewhere stops working at once. If the id no longer
+		// holds this key, the key may have been re-saved under a new id.
+		let record = cachedId ? await this.storage.findById(cachedId) : null;
+		if (record?.keyHash !== keyHash) {
+			record = await this.storage.findByHash(keyHash);
+		}
+
+		// Failed checks clear the cached id so the next verify starts fresh;
+		// a failed clear is logged and never changes the result.
 		if (!record || record.keyHash !== keyHash) {
-			await this.cache?.del(cacheKey);
+			await this.forgetCachedKey(keyHash, "verify");
 			return createErrorResult(ApiKeyErrorCode.INVALID_KEY);
 		}
 
 		const status = getKeyStatus(record);
 		if (status !== "active") {
-			await this.cache?.del(cacheKey);
+			await this.forgetCachedKey(keyHash, "verify");
 			return createErrorResult(STATUS_ERROR_CODES[status]);
 		}
 
-		if (useCache && !cachedId) {
+		if (useCache && record.id !== cachedId) {
 			try {
 				await this.cache?.set(
-					cacheKey,
+					`apikey:${keyHash}`,
 					JSON.stringify({ id: record.id }),
 					this.cacheTtl
 				);
@@ -468,7 +481,7 @@ export class ApiKeyManager {
 
 	/**
 	 * Writes lastUsedAt in the background, at most once per key per
-	 * usageTrackingInterval in this process, so busy keys don't cost a write
+	 * usageTrackingInterval per manager, so busy keys don't cost a write
 	 * per request.
 	 */
 	private trackUsage(id: string): void {
@@ -477,14 +490,32 @@ export class ApiKeyManager {
 			return;
 		}
 		if (this.usageTrackingIntervalMs > 0) {
-			if (this.usageWrittenUntil.size >= MAX_TRACKED_USAGE_KEYS) {
-				this.usageWrittenUntil.clear();
-			}
+			this.makeRoomForUsageDeadline(now);
 			this.usageWrittenUntil.set(id, now + this.usageTrackingIntervalMs);
 		}
 		this.updateLastUsed(id).catch((error) => {
+			// Let the next verify retry instead of waiting out the interval.
+			this.usageWrittenUntil.delete(id);
 			logger.error("Failed to track usage:", error);
 		});
+	}
+
+	/** Drops expired deadlines, then the oldest one, so the map stays bounded. */
+	private makeRoomForUsageDeadline(now: number): void {
+		if (this.usageWrittenUntil.size < MAX_TRACKED_USAGE_KEYS) {
+			return;
+		}
+		for (const [id, until] of this.usageWrittenUntil) {
+			if (until <= now) {
+				this.usageWrittenUntil.delete(id);
+			}
+		}
+		if (this.usageWrittenUntil.size >= MAX_TRACKED_USAGE_KEYS) {
+			const oldest = this.usageWrittenUntil.keys().next().value;
+			if (oldest !== undefined) {
+				this.usageWrittenUntil.delete(oldest);
+			}
+		}
 	}
 
 	async updateLastUsed(id: string): Promise<void> {

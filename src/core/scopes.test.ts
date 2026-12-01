@@ -373,3 +373,17 @@ describe("implied scopes", () => {
 		).toBe(false);
 	});
 });
+
+describe("inherited object names", () => {
+	it("treats names like constructor as ordinary scopes and resources", () => {
+		expect(
+			hasScope(["read"], "read", { resource: "constructor", resources: {} })
+		).toBe(true);
+		expect(
+			hasScope(["constructor"], "constructor", { impliedScopes: {} })
+		).toBe(true);
+		expect(hasScope(["toString"], "valueOf", { impliedScopes: {} })).toBe(
+			false
+		);
+	});
+});

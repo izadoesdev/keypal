@@ -6,6 +6,7 @@ import type {
 } from "../types/audit-log-types";
 import type { Storage } from "../types/storage-types";
 import { logger } from "../utils/logger";
+import { toStoredTimestamp } from "./utils";
 
 /** Column names for the API key table, when they differ from keypal's field names. */
 export type ApiKeyColumnMapping = {
@@ -237,11 +238,17 @@ export function createAdapterFactory(options: AdapterFactoryOptions): Storage {
 			["timestamp", ">=", query.startDate],
 			["timestamp", "<=", query.endDate],
 		];
-		return conditions.flatMap(([field, operator, value]) =>
-			value
-				? [{ column: getColumnName("auditlog", field), operator, value }]
-				: []
-		);
+		return conditions.flatMap(([field, operator, value]) => {
+			// Ids filter even when empty (ownerless keys); empty dates mean no bound.
+			const isSet =
+				field === "timestamp" ? Boolean(value) : value !== undefined;
+			if (!isSet || value === undefined) {
+				return [];
+			}
+			const column = getColumnName("auditlog", field);
+			const compared = field === "timestamp" ? toStoredTimestamp(value) : value;
+			return [{ column, operator, value: compared }];
+		});
 	};
 
 	const storage = options.adapter({
@@ -257,7 +264,28 @@ export function createAdapterFactory(options: AdapterFactoryOptions): Storage {
 
 	return options.debugLogs
 		? withDebugLogs(storage, options.adapterName)
-		: storage;
+		: bindMethods(storage);
+}
+
+/** Binds every method to its store, so `const { findByTag } = store` keeps working. */
+function bindMethods(storage: Storage): Storage {
+	const bound: Row = {};
+	for (const [method, fn] of Object.entries(storage)) {
+		bound[method] = typeof fn === "function" ? fn.bind(storage) : fn;
+	}
+	// Every Storage method was copied above, bound to its original store.
+	return bound as Storage;
+}
+
+/** What debug logs show of a value: ids and counts, never key hashes or log data. */
+function describeForLog(value: unknown): unknown {
+	if (Array.isArray(value)) {
+		return `${value.length} items`;
+	}
+	if (typeof value === "object" && value !== null) {
+		return "id" in value ? { id: value.id } : "{…}";
+	}
+	return value;
 }
 
 /** Logs every storage call and its result, for the adapters' `debugLogs` option. */
@@ -268,9 +296,12 @@ function withDebugLogs(storage: Storage, adapterName: string): Storage {
 			continue;
 		}
 		logged[method] = async (...args: unknown[]) => {
-			logger.info(`[${adapterName}] ${method}`, ...args);
+			logger.info(`[${adapterName}] ${method}`, ...args.map(describeForLog));
 			const result = await Reflect.apply(fn, storage, args);
-			logger.info(`[${adapterName}] ${method} returned`, result);
+			logger.info(
+				`[${adapterName}] ${method} returned`,
+				describeForLog(result)
+			);
 			return result;
 		};
 	}

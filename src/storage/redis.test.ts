@@ -1,5 +1,5 @@
 import Redis from "ioredis";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createKeys } from "../manager";
 import type { ApiKeyRecord } from "../types/api-key-types";
 import {
@@ -537,6 +537,30 @@ describe("RedisStore", () => {
 		it("should do nothing for non-existent owner", async () => {
 			await store.deleteByOwner("non-existent");
 			// Should not throw
+		});
+	});
+
+	describe("concurrent updates", () => {
+		it("does not undo a revoke with a write based on a stale read", async () => {
+			const { record } = await keys.create({ ownerId: "user_1" });
+			const staleCopy = await redis.get(`apikey:${record.id}`);
+			await store.update(record.id, { revokedAt: new Date().toISOString() });
+
+			// The usage write read the record before the revoke landed.
+			const get = vi.spyOn(redis, "get").mockResolvedValueOnce(staleCopy);
+			await store.update(record.id, { lastUsedAt: new Date().toISOString() });
+			get.mockRestore();
+
+			const stored = await store.findById(record.id);
+			expect(stored?.revokedAt).toBeTruthy();
+			expect(stored?.lastUsedAt).toBeTruthy();
+		});
+
+		it("keeps a revoked key's expiry when it is updated later", async () => {
+			const { record } = await keys.create({ ownerId: "user_1" });
+			await store.setTtl(record.id, 60);
+			await store.update(record.id, { name: "renamed" });
+			expect(await redis.ttl(`apikey:${record.id}`)).toBeGreaterThan(0);
 		});
 	});
 

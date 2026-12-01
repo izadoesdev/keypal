@@ -104,6 +104,25 @@ describe("createAdapterFactory", () => {
 		});
 	});
 
+	it("keeps methods working when taken off the store", async () => {
+		const { store } = rowStore(true);
+		await store.save(record);
+		const { findById } = store;
+		expect(await findById(record.id)).toMatchObject({ id: record.id });
+	});
+
+	it("logs ids instead of full records when debugLogs is on", async () => {
+		const info = vi.spyOn(console, "info").mockReturnValue(undefined);
+		const { store } = rowStore(true, undefined, true);
+		await store.save(record);
+
+		expect(info).toHaveBeenCalledWith("[keypal] INFO: [Test] save", {
+			id: "key_1",
+		});
+		expect(JSON.stringify(info.mock.calls)).not.toContain("hash_1");
+		info.mockRestore();
+	});
+
 	it("logs each call and its result when debugLogs is on", async () => {
 		const info = vi.spyOn(console, "info").mockReturnValue(undefined);
 		const { store } = rowStore(true, undefined, true);

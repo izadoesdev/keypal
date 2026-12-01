@@ -9,20 +9,28 @@ export type ScopeCheckOptions = {
 	impliedScopes?: Readonly<Record<string, readonly PermissionScope[]>>;
 };
 
+/** A map entry the caller set, ignoring inherited names like "constructor". */
+function ownValue<T>(
+	map: Readonly<Record<string, T>> | undefined,
+	key: string | undefined
+): T | undefined {
+	return map && key !== undefined && Object.hasOwn(map, key)
+		? map[key]
+		: undefined;
+}
+
 /** Every scope a key holds for this check: its own, the resource's, and what they imply. */
 function grantedScopes(
 	scopes: PermissionScope[] | undefined,
 	options: ScopeCheckOptions = {}
 ): Set<PermissionScope> {
-	const resourceScopes = options.resource
-		? (options.resources?.[options.resource] ?? [])
-		: [];
+	const resourceScopes = ownValue(options.resources, options.resource) ?? [];
 	const granted = new Set<PermissionScope>();
 	const pending = [...(scopes ?? []), ...resourceScopes];
 	for (let scope = pending.pop(); scope !== undefined; scope = pending.pop()) {
 		if (!granted.has(scope)) {
 			granted.add(scope);
-			pending.push(...(options.impliedScopes?.[scope] ?? []));
+			pending.push(...(ownValue(options.impliedScopes, scope) ?? []));
 		}
 	}
 	return granted;

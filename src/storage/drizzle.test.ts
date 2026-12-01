@@ -1211,7 +1211,13 @@ describe("DrizzleStore", () => {
 });
 
 describe("DrizzleStore audit logs", () => {
-	const auditlog = pgTable("keypal_test_auditlog", {
+	// Suite-owned tables, so this suite runs alone and never touches others' rows.
+	const keyTable = pgTable("keypal_test_drizzle_apikey", {
+		id: text("id").primaryKey(),
+		keyHash: text("key_hash").notNull(),
+		metadata: jsonb("metadata").notNull(),
+	});
+	const auditlog = pgTable("keypal_test_drizzle_auditlog", {
 		id: text("id").primaryKey(),
 		keyId: text("key_id").notNull(),
 		ownerId: text("owner_id").notNull(),
@@ -1227,22 +1233,32 @@ describe("DrizzleStore audit logs", () => {
 				process.env.DATABASE_URL ||
 				"postgresql://keypal:keypal_dev@localhost:5434/keypal_drizzle",
 		});
-		await pool.query("DROP TABLE IF EXISTS keypal_test_auditlog");
 		await pool.query(`
-			CREATE TABLE keypal_test_auditlog (
+			DROP TABLE IF EXISTS keypal_test_drizzle_apikey, keypal_test_drizzle_auditlog;
+			CREATE TABLE keypal_test_drizzle_apikey (
+				id TEXT PRIMARY KEY,
+				key_hash TEXT NOT NULL UNIQUE,
+				metadata JSONB NOT NULL
+			);
+			CREATE TABLE keypal_test_drizzle_auditlog (
 				id TEXT PRIMARY KEY,
 				key_id TEXT NOT NULL,
 				owner_id TEXT NOT NULL,
 				action TEXT NOT NULL,
 				timestamp TEXT NOT NULL,
 				data JSONB
-			)
+			);
 		`);
 	});
 
 	afterAll(async () => {
-		await pool.query("DROP TABLE IF EXISTS keypal_test_auditlog");
-		await pool.end();
+		try {
+			await pool.query(
+				"DROP TABLE IF EXISTS keypal_test_drizzle_apikey, keypal_test_drizzle_auditlog"
+			);
+		} finally {
+			await pool.end();
+		}
 	});
 
 	it("filters, orders and purges audit logs like every store", async () => {
@@ -1250,7 +1266,7 @@ describe("DrizzleStore audit logs", () => {
 			await runAuditLogQueries(
 				new DrizzleStore({
 					db: drizzle(pool),
-					table: apikey,
+					table: keyTable,
 					auditLogTable: auditlog,
 				})
 			)
@@ -1262,7 +1278,11 @@ describe("DrizzleStore audit logs", () => {
 		const keys = createKeys({
 			prefix: "sk_",
 			auditLogs: true,
-			storage: new DrizzleStore({ db, table: apikey, auditLogTable: auditlog }),
+			storage: new DrizzleStore({
+				db,
+				table: keyTable,
+				auditLogTable: auditlog,
+			}),
 		});
 		const { record } = await keys.create({ ownerId: "audit_owner" });
 		await keys.revoke(record.id, { userId: "admin" });

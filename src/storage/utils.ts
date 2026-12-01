@@ -1,4 +1,8 @@
-import type { AuditLog, AuditLogStats } from "../types/audit-log-types";
+import type {
+	AuditLog,
+	AuditLogQuery,
+	AuditLogStats,
+} from "../types/audit-log-types";
 
 /** Default query limit for paginated results */
 export const DEFAULT_QUERY_LIMIT = 100;
@@ -20,3 +24,28 @@ export function calculateLogStats(logs: AuditLog[]): AuditLogStats {
 	return { total: logs.length, byAction, lastActivity };
 }
 
+/**
+ * A query date in the UTC ISO form keypal stores timestamps in, so range
+ * checks compare instants even when the caller sends another offset.
+ */
+export function toStoredTimestamp(value: string): string {
+	const time = Date.parse(value);
+	return Number.isNaN(time) ? value : new Date(time).toISOString();
+}
+
+/**
+ * Whether a log matches a query. An empty-string id is a real filter (logs
+ * of keys without an owner), not "any"; an empty date means no bound.
+ */
+export function matchesAuditLogQuery(
+	log: AuditLog,
+	query: AuditLogQuery
+): boolean {
+	return (
+		(query.keyId === undefined || log.keyId === query.keyId) &&
+		(query.ownerId === undefined || log.ownerId === query.ownerId) &&
+		(query.action === undefined || log.action === query.action) &&
+		(!query.startDate || log.timestamp >= toStoredTimestamp(query.startDate)) &&
+		(!query.endDate || log.timestamp <= toStoredTimestamp(query.endDate))
+	);
+}

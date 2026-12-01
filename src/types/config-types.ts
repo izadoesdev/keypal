@@ -113,7 +113,7 @@ export type ConfigInput = {
 	autoTrackUsage?: boolean;
 
 	/**
-	 * Seconds between lastUsedAt writes for the same key in one process.
+	 * Seconds between lastUsedAt writes for the same key by this manager (each createKeys instance keeps its own record).
 	 * Busy keys otherwise cost a storage write per request. 0 writes on every verify.
 	 * @default 60
 	 */

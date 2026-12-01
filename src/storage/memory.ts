@@ -1,3 +1,4 @@
+/** biome-ignore-all lint/suspicious/useAwait: methods stay async so errors reject like every other Storage, even without awaiting */
 import type { ApiKeyMutableFields, ApiKeyRecord } from "../types/api-key-types";
 import type {
 	AuditLog,
@@ -5,7 +6,11 @@ import type {
 	AuditLogStats,
 } from "../types/audit-log-types";
 import type { Storage } from "../types/storage-types";
-import { DEFAULT_QUERY_LIMIT, calculateLogStats } from "./utils";
+import {
+	calculateLogStats,
+	DEFAULT_QUERY_LIMIT,
+	matchesAuditLogQuery,
+} from "./utils";
 
 export class MemoryStore implements Storage {
 	private readonly keys = new Map<string, ApiKeyRecord>();
@@ -43,7 +48,7 @@ export class MemoryStore implements Storage {
 
 	async findByHash(keyHash: string): Promise<ApiKeyRecord | null> {
 		const id = this.hashIndex.get(keyHash);
-		return id ? this.keys.get(id) ?? null : null;
+		return id ? (this.keys.get(id) ?? null) : null;
 	}
 
 	async findById(id: string): Promise<ApiKeyRecord | null> {
@@ -52,12 +57,16 @@ export class MemoryStore implements Storage {
 
 	async findByOwner(ownerId: string): Promise<ApiKeyRecord[]> {
 		const ids = this.ownerIndex.get(ownerId);
-		if (!ids?.size) return [];
+		if (!ids?.size) {
+			return [];
+		}
 
 		const records: ApiKeyRecord[] = [];
 		for (const id of ids) {
 			const record = this.keys.get(id);
-			if (record) records.push(record);
+			if (record) {
+				records.push(record);
+			}
 		}
 		return records;
 	}
@@ -78,10 +87,7 @@ export class MemoryStore implements Storage {
 		const records: ApiKeyRecord[] = [];
 		for (const id of matchingIds) {
 			const record = this.keys.get(id);
-			if (
-				record &&
-				(ownerId === undefined || record.ownerId === ownerId)
-			) {
+			if (record && (ownerId === undefined || record.ownerId === ownerId)) {
 				records.push(record);
 			}
 		}
@@ -91,15 +97,14 @@ export class MemoryStore implements Storage {
 	async findByTag(tag: string, ownerId?: string): Promise<ApiKeyRecord[]> {
 		const lowercaseTag = tag.toLowerCase();
 		const ids = this.tagIndex.get(lowercaseTag);
-		if (!ids?.size) return [];
+		if (!ids?.size) {
+			return [];
+		}
 
 		const records: ApiKeyRecord[] = [];
 		for (const id of ids) {
 			const record = this.keys.get(id);
-			if (
-				record &&
-				(ownerId === undefined || record.ownerId === ownerId)
-			) {
+			if (record && (ownerId === undefined || record.ownerId === ownerId)) {
 				records.push(record);
 			}
 		}
@@ -125,7 +130,9 @@ export class MemoryStore implements Storage {
 			if (oldOwnerId) {
 				const oldOwnerKeys = this.ownerIndex.get(oldOwnerId);
 				oldOwnerKeys?.delete(id);
-				if (oldOwnerKeys?.size === 0) this.ownerIndex.delete(oldOwnerId);
+				if (oldOwnerKeys?.size === 0) {
+					this.ownerIndex.delete(oldOwnerId);
+				}
 			}
 			if (newOwnerId) {
 				const newOwnerKeys = this.ownerIndex.get(newOwnerId) ?? new Set();
@@ -139,7 +146,9 @@ export class MemoryStore implements Storage {
 				for (const tag of oldTags) {
 					const tagKeys = this.tagIndex.get(tag);
 					tagKeys?.delete(id);
-					if (tagKeys?.size === 0) this.tagIndex.delete(tag);
+					if (tagKeys?.size === 0) {
+						this.tagIndex.delete(tag);
+					}
 				}
 			}
 			if (newTags) {
@@ -160,13 +169,17 @@ export class MemoryStore implements Storage {
 			if (ownerId) {
 				const ownerKeys = this.ownerIndex.get(ownerId);
 				ownerKeys?.delete(id);
-				if (ownerKeys?.size === 0) this.ownerIndex.delete(ownerId);
+				if (ownerKeys?.size === 0) {
+					this.ownerIndex.delete(ownerId);
+				}
 			}
 			if (tags) {
 				for (const tag of tags) {
 					const tagKeys = this.tagIndex.get(tag);
 					tagKeys?.delete(id);
-					if (tagKeys?.size === 0) this.tagIndex.delete(tag);
+					if (tagKeys?.size === 0) {
+						this.tagIndex.delete(tag);
+					}
 				}
 			}
 		}
@@ -175,7 +188,9 @@ export class MemoryStore implements Storage {
 
 	async deleteByOwner(ownerId: string): Promise<void> {
 		const ids = this.ownerIndex.get(ownerId);
-		if (!ids) return;
+		if (!ids) {
+			return;
+		}
 
 		for (const id of ids) {
 			const record = this.keys.get(id);
@@ -185,7 +200,9 @@ export class MemoryStore implements Storage {
 					for (const tag of record.tags) {
 						const tagKeys = this.tagIndex.get(tag);
 						tagKeys?.delete(id);
-						if (tagKeys?.size === 0) this.tagIndex.delete(tag);
+						if (tagKeys?.size === 0) {
+							this.tagIndex.delete(tag);
+						}
 					}
 				}
 				this.keys.delete(id);
@@ -227,17 +244,8 @@ export class MemoryStore implements Storage {
 	}
 
 	private filterLogs(query: AuditLogQuery): AuditLog[] {
-		let logs = Array.from(this.logs.values());
-
-		if (query.keyId) logs = logs.filter((log) => log.keyId === query.keyId);
-		if (query.ownerId)
-			logs = logs.filter((log) => log.ownerId === query.ownerId);
-		if (query.action) logs = logs.filter((log) => log.action === query.action);
-		if (query.startDate)
-			logs = logs.filter((log) => log.timestamp >= query.startDate!);
-		if (query.endDate)
-			logs = logs.filter((log) => log.timestamp <= query.endDate!);
-
-		return logs;
+		return [...this.logs.values()].filter((log) =>
+			matchesAuditLogQuery(log, query)
+		);
 	}
 }

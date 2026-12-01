@@ -1237,6 +1237,9 @@ describe("KyselyStore", () => {
 });
 
 describe("KyselyStore audit logs", () => {
+	// Suite-owned tables, so this suite runs alone and never touches others' rows.
+	const keyTable = "keypal_test_kysely_apikey";
+	const auditTable = "keypal_test_kysely_auditlog";
 	let db: Kysely<KyselyDB>;
 
 	beforeAll(async () => {
@@ -1249,9 +1252,18 @@ describe("KyselyStore audit logs", () => {
 				}),
 			}),
 		});
-		await sql`DROP TABLE IF EXISTS keypal_test_auditlog`.execute(db);
+		await sql`DROP TABLE IF EXISTS ${sql.table(keyTable)}, ${sql.table(auditTable)}`.execute(
+			db
+		);
 		await sql`
-			CREATE TABLE keypal_test_auditlog (
+			CREATE TABLE ${sql.table(keyTable)} (
+				id TEXT PRIMARY KEY,
+				"keyHash" TEXT NOT NULL UNIQUE,
+				metadata JSONB NOT NULL
+			)
+		`.execute(db);
+		await sql`
+			CREATE TABLE ${sql.table(auditTable)} (
 				id TEXT PRIMARY KEY,
 				"keyId" TEXT NOT NULL,
 				"ownerId" TEXT NOT NULL,
@@ -1263,34 +1275,34 @@ describe("KyselyStore audit logs", () => {
 	});
 
 	afterAll(async () => {
-		await sql`DROP TABLE IF EXISTS keypal_test_auditlog`.execute(db);
-		await sql`TRUNCATE TABLE apikey`.execute(db);
-		await db.destroy();
+		try {
+			await sql`DROP TABLE IF EXISTS ${sql.table(keyTable)}, ${sql.table(auditTable)}`.execute(
+				db
+			);
+		} finally {
+			await db.destroy();
+		}
 	});
 
+	const store = () =>
+		new KyselyStore({
+			db,
+			table: keyTable,
+			provider: "pg",
+			auditLogTable: auditTable,
+		});
+
 	it("filters, orders and purges audit logs like every store", async () => {
-		expect(
-			await runAuditLogQueries(
-				new KyselyStore({
-					db,
-					table: "apikey",
-					provider: "pg",
-					auditLogTable: "keypal_test_auditlog",
-				})
-			)
-		).toEqual(EXPECTED_AUDIT_LOG_RESULTS);
+		expect(await runAuditLogQueries(store())).toEqual(
+			EXPECTED_AUDIT_LOG_RESULTS
+		);
 	});
 
 	it("saves and reads back audit log entries", async () => {
 		const keys = createKeys({
 			prefix: "sk_",
 			auditLogs: true,
-			storage: new KyselyStore({
-				db,
-				table: "apikey",
-				provider: "pg",
-				auditLogTable: "keypal_test_auditlog",
-			}),
+			storage: store(),
 		});
 		const { record } = await keys.create({ ownerId: "audit_owner" });
 		await keys.revoke(record.id, { userId: "admin" });

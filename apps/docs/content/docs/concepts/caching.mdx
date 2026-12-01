@@ -4,8 +4,6 @@ description: What the key cache saves and what it doesn't
 icon: Zap
 ---
 
-# Caching
-
 The cache remembers which key id a key hash belongs to. `verify` still reads the key by id on every call, so a key revoked or disabled on any server stops working at once, never after the cache expires.
 
 Because of that re-read, the cache only helps in one setup: the in-memory cache (`cache: true`) with Redis storage, where it saves the hash-index round trip. A Redis cache costs the same round trip it saves, and with a SQL database finding a key by hash costs the same as finding it by id, so in those setups leave it off.

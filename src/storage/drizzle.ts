@@ -239,7 +239,7 @@ export function createDrizzleStore(options: DrizzleAdapterConfig): Storage {
 						const { set, remove } = context.metadataPatch(fields);
 						const asJson = (value: unknown) =>
 							provider === "mysql"
-								? sql`CAST(${JSON.stringify(value)} AS JSON)`
+								? sql`JSON_EXTRACT(${JSON.stringify(value)}, '$')`
 								: sql`json(${JSON.stringify(value)})`;
 						let merged = sql`${table[metadataCol]}`;
 						if (remove.length > 0) {

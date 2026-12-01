@@ -330,7 +330,9 @@ export class ApiKeyManager<TKey extends VerifiableKey = ApiKeyRecord> {
 		}
 
 		const keyHash = this.hashKey(key);
-		const useCache = Boolean(this.cache) && !options.skipCache;
+		// The cache stores ids, so it needs a way to re-read a key by id.
+		const useCache =
+			Boolean(this.cache && this.keyLookup.findById) && !options.skipCache;
 		const cachedId = useCache ? await this.readCachedId(keyHash) : null;
 
 		// A cached id is re-checked against the stored record, so a key disabled,
@@ -801,6 +803,11 @@ export class ApiKeyManager<TKey extends VerifiableKey = ApiKeyRecord> {
 export function createKeys<TKey extends VerifiableKey>(
 	config: ConfigInput<TKey> & { storage: KeyLookup<TKey> }
 ): ApiKeyManager<TKey>;
+/** A config held in a variable, typed for the app's own rows. */
+export function createKeys<TKey extends VerifiableKey = ApiKeyRecord>(
+	config: ConfigInput<TKey>
+): ApiKeyManager<TKey>;
+// Last, so ReturnType<typeof createKeys> stays ApiKeyManager<ApiKeyRecord>.
 export function createKeys(config?: ConfigInput): ApiKeyManager;
 export function createKeys<TKey extends VerifiableKey = ApiKeyRecord>(
 	config: ConfigInput<TKey> = {}

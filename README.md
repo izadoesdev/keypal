@@ -46,9 +46,12 @@ const keys = createKeys({
   prefix: 'sk_',
   storage: {
     // Any row with id, keyHash, enabled, expiresAt and revokedAt works (Date or ISO string).
-    findByHash: (keyHash) => db.query.apiKeys.findFirst({ where: { keyHash } }),
+    findByHash: async (keyHash) =>
+      (await db.query.apiKeys.findFirst({ where: eq(apiKeys.keyHash, keyHash) })) ?? null,
     // Optional: lets keypal write lastUsedAt (at most once per key per usageTrackingInterval).
-    update: (id, { lastUsedAt }) => db.update(apiKeys).set({ lastUsedAt: new Date(lastUsedAt) }).where(eq(apiKeys.id, id)),
+    update: async (id, { lastUsedAt }) => {
+      await db.update(apiKeys).set({ lastUsedAt: new Date(lastUsedAt) }).where(eq(apiKeys.id, id))
+    },
   },
 })
 

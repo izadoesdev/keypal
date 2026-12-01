@@ -396,6 +396,7 @@ You can also use these functions without a manager instance:
 import { 
   isExpired, 
   getExpirationTime,
+  getKeyStatus,
   extractKeyFromHeaders,
   hasApiKey,
   hasScope,
@@ -409,10 +410,17 @@ import {
 const expired = isExpired('2025-12-31T00:00:00.000Z')
 const expirationDate = getExpirationTime('2025-12-31T00:00:00.000Z') // Date | null
 
-// Extract key from headers
+// Whether a stored key may be used, for keys you look up yourself.
+// 'revoked' wins over 'expired', which wins over 'disabled'.
+// An expiry that cannot be parsed counts as expired.
+const status = getKeyStatus(row) // 'active' | 'revoked' | 'expired' | 'disabled'
+
+// Extract key from headers. With `prefix`, a header holding a key with that
+// prefix wins over an unrelated one (e.g. `Authorization: Basic ...`).
 const key = extractKeyFromHeaders(request.headers, {
-  headerNames: ['x-api-key'],
-  extractBearer: true
+  headerNames: ['authorization', 'x-api-key'],
+  extractBearer: true,
+  prefix: 'sk_'
 })
 
 // Check if headers have API key

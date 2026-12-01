@@ -1,6 +1,12 @@
 export type KeyExtractionOptions = {
 	headerNames?: string[];
 	extractBearer?: boolean;
+	/**
+	 * Prefer the first header whose value starts with this prefix, so an
+	 * unrelated `Authorization` header (Basic auth, a session token) does not hide
+	 * a key sent in `x-api-key`. Falls back to the first non-empty value.
+	 */
+	prefix?: string;
 };
 
 const DEFAULT_HEADER_NAMES = ["authorization", "x-api-key"];
@@ -56,8 +62,13 @@ export function extractKeyFromHeaders(
 	headers: Record<string, string | undefined> | Headers,
 	options: KeyExtractionOptions = {}
 ): string | null {
-	const { headerNames = DEFAULT_HEADER_NAMES, extractBearer = true } = options;
+	const {
+		headerNames = DEFAULT_HEADER_NAMES,
+		extractBearer = true,
+		prefix,
+	} = options;
 
+	let fallback: string | null = null;
 	for (const headerName of headerNames) {
 		const value = getHeader(headers, headerName);
 		if (!value) {
@@ -65,12 +76,16 @@ export function extractKeyFromHeaders(
 		}
 
 		const processed = processHeaderValue(value, extractBearer);
-		if (processed) {
+		if (!processed) {
+			continue;
+		}
+		if (!prefix || processed.startsWith(prefix)) {
 			return processed;
 		}
+		fallback ??= processed;
 	}
 
-	return null;
+	return fallback;
 }
 
 export function hasApiKey(

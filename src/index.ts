@@ -1,6 +1,7 @@
 // biome-ignore lint/performance/noBarrelFile: This is a public API
 
-export { getExpirationTime, isExpired } from "./core/expiration";
+export { getExpirationTime, getKeyStatus, isExpired } from "./core/expiration";
+export type { KeyLifecycleFields, KeyStatus } from "./core/expiration";
 export { extractKeyFromHeaders, hasApiKey } from "./core/extract-key";
 export {
 	hasAllScopes,

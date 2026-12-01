@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { getExpirationTime, isExpired } from "./expiration";
+import { getExpirationTime, getKeyStatus, isExpired } from "./expiration";
 
 const EXPIRATION_TIME_BUFFER = 5;
 
@@ -31,8 +31,9 @@ describe("expiration", () => {
 			expect(isExpired(now.toISOString())).toBe(true);
 		});
 
-		it("should handle invalid date strings", () => {
-			expect(isExpired("invalid-date")).toBe(false);
+		it("treats an unparseable expiry as expired", () => {
+			expect(isExpired("invalid-date")).toBe(true);
+			expect(isExpired(new Date(Number.NaN))).toBe(true);
 		});
 	});
 
@@ -52,5 +53,29 @@ describe("expiration", () => {
 			expect(time).toBeInstanceOf(Date);
 			expect(time?.getTime()).toBeGreaterThan(Date.now());
 		});
+	});
+});
+
+describe("getKeyStatus", () => {
+	const past = "2020-01-01T00:00:00.000Z";
+	const future = "2999-01-01T00:00:00.000Z";
+
+	it("reports active keys", () => {
+		expect(getKeyStatus({})).toBe("active");
+		expect(getKeyStatus({ enabled: true, expiresAt: future })).toBe("active");
+	});
+
+	it("reports the most final state when several apply", () => {
+		expect(
+			getKeyStatus({ revokedAt: past, expiresAt: past, enabled: false })
+		).toBe("revoked");
+		expect(getKeyStatus({ expiresAt: past, enabled: false })).toBe("expired");
+		expect(getKeyStatus({ enabled: false })).toBe("disabled");
+	});
+
+	it("accepts Date values and a fixed clock", () => {
+		const expiresAt = new Date("2025-06-01T00:00:00.000Z");
+		expect(getKeyStatus({ expiresAt }, expiresAt.getTime() - 1)).toBe("active");
+		expect(getKeyStatus({ expiresAt }, expiresAt.getTime())).toBe("expired");
 	});
 });

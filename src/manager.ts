@@ -1,7 +1,7 @@
 import type Redis from "ioredis";
 import { nanoid } from "nanoid";
 import { type Cache, MemoryCache, RedisCache } from "./core/cache";
-import { isExpired } from "./core/expiration";
+import { getKeyStatus, isExpired, type KeyStatus } from "./core/expiration";
 import {
 	extractKeyFromHeaders,
 	hasApiKey,
@@ -60,6 +60,17 @@ function isValidCacheRecord(data: unknown): data is CacheRecord {
 		typeof record.enabled === "boolean"
 	);
 }
+
+const BEARER_PREFIX_REGEX = /^bearer\s+/i;
+
+const STATUS_ERROR_CODES: Record<
+	Exclude<KeyStatus, "active">,
+	ApiKeyErrorCode
+> = {
+	revoked: ApiKeyErrorCode.REVOKED,
+	expired: ApiKeyErrorCode.EXPIRED,
+	disabled: ApiKeyErrorCode.DISABLED,
+};
 
 export type VerifyOptions = {
 	skipCache?: boolean;
@@ -171,6 +182,7 @@ export class ApiKeyManager {
 			headerNames: options?.headerNames ?? this.extractionOptions.headerNames,
 			extractBearer:
 				options?.extractBearer ?? this.extractionOptions.extractBearer,
+			prefix: options?.prefix ?? this.config.prefix,
 		};
 		return extractKeyFromHeaders(headers, mergedOptions);
 	}
@@ -183,8 +195,31 @@ export class ApiKeyManager {
 			headerNames: options?.headerNames ?? this.extractionOptions.headerNames,
 			extractBearer:
 				options?.extractBearer ?? this.extractionOptions.extractBearer,
+			prefix: options?.prefix ?? this.config.prefix,
 		};
 		return hasApiKey(headers, mergedOptions);
+	}
+
+	/** The key id a previous verify cached, or null when there is no usable entry. */
+	private async readCachedId(cacheKey: string): Promise<string | null> {
+		const cached = await this.cache?.get(cacheKey);
+		if (!cached) {
+			return null;
+		}
+		try {
+			const parsed: unknown = JSON.parse(cached);
+			if (isValidCacheRecord(parsed)) {
+				return parsed.id;
+			}
+			logger.error("CRITICAL: Invalid cache record shape, invalidating entry");
+		} catch (error) {
+			logger.error(
+				"CRITICAL: Cache corruption detected, invalidating entry:",
+				error
+			);
+		}
+		await this.cache?.del(cacheKey);
+		return null;
 	}
 
 	async verify(
@@ -194,10 +229,7 @@ export class ApiKeyManager {
 		let key: string | null;
 
 		if (typeof keyOrHeader === "string") {
-			key = keyOrHeader;
-			if (keyOrHeader.startsWith("Bearer ")) {
-				key = keyOrHeader.slice(7).trim();
-			}
+			key = keyOrHeader.trim().replace(BEARER_PREFIX_REGEX, "");
 		} else {
 			const extractOptions: KeyExtractionOptions = {
 				headerNames: options.headerNames ?? this.extractionOptions.headerNames,
@@ -216,94 +248,28 @@ export class ApiKeyManager {
 		}
 
 		const keyHash = this.hashKey(key);
+		const cacheKey = `apikey:${keyHash}`;
+		const useCache = Boolean(this.cache) && !options.skipCache;
 
-		if (this.cache && !options.skipCache) {
-			const cached = await this.cache.get(`apikey:${keyHash}`);
-			if (cached) {
-				try {
-					const parsed: unknown = JSON.parse(cached);
+		const cachedId = useCache ? await this.readCachedId(cacheKey) : null;
+		const record = cachedId
+			? await this.storage.findById(cachedId)
+			: await this.storage.findByHash(keyHash);
 
-					if (!isValidCacheRecord(parsed)) {
-						logger.error(
-							"CRITICAL: Invalid cache record shape, invalidating entry"
-						);
-						await this.cache.del(`apikey:${keyHash}`);
-					} else {
-						const cacheData = parsed;
-
-						if (cacheData.expiresAt && isExpired(cacheData.expiresAt)) {
-							await this.cache.del(`apikey:${keyHash}`);
-							return createErrorResult(ApiKeyErrorCode.EXPIRED);
-						}
-
-						if (cacheData.revokedAt) {
-							await this.cache.del(`apikey:${keyHash}`);
-							return createErrorResult(ApiKeyErrorCode.REVOKED);
-						}
-
-						if (cacheData.enabled === false) {
-							return createErrorResult(ApiKeyErrorCode.DISABLED);
-						}
-
-						const record = await this.storage.findById(cacheData.id);
-						if (!record) {
-							await this.cache.del(`apikey:${keyHash}`);
-							return createErrorResult(ApiKeyErrorCode.INVALID_KEY);
-						}
-
-						if (isExpired(record.expiresAt)) {
-							await this.cache.del(`apikey:${keyHash}`);
-							return createErrorResult(ApiKeyErrorCode.EXPIRED);
-						}
-
-						if (record.revokedAt) {
-							await this.cache.del(`apikey:${keyHash}`);
-							return createErrorResult(ApiKeyErrorCode.REVOKED);
-						}
-
-						if (this.autoTrackUsage && !options.skipTracking) {
-							this.updateLastUsed(record.id).catch((err) => {
-								logger.error("Failed to track usage:", err);
-							});
-						}
-
-						return { valid: true, record };
-					}
-				} catch (error) {
-					logger.error(
-						"CRITICAL: Cache corruption detected, invalidating entry:",
-						error
-					);
-					await this.cache.del(`apikey:${keyHash}`);
-				}
-			}
-		}
-
-		const record = await this.storage.findByHash(keyHash);
-
-		if (!record) {
+		// A cached id is re-checked against the stored record, so a key disabled,
+		// revoked or rotated elsewhere stops working at once.
+		if (!record || record.keyHash !== keyHash) {
+			await this.cache?.del(cacheKey);
 			return createErrorResult(ApiKeyErrorCode.INVALID_KEY);
 		}
 
-		if (isExpired(record.expiresAt)) {
-			if (this.cache) {
-				await this.cache.del(`apikey:${keyHash}`);
-			}
-			return createErrorResult(ApiKeyErrorCode.EXPIRED);
+		const status = getKeyStatus(record);
+		if (status !== "active") {
+			await this.cache?.del(cacheKey);
+			return createErrorResult(STATUS_ERROR_CODES[status]);
 		}
 
-		if (record.revokedAt) {
-			if (this.cache) {
-				await this.cache.del(`apikey:${keyHash}`);
-			}
-			return createErrorResult(ApiKeyErrorCode.REVOKED);
-		}
-
-		if (record.enabled === false) {
-			return createErrorResult(ApiKeyErrorCode.DISABLED);
-		}
-
-		if (this.cache && !options.skipCache) {
+		if (useCache && !cachedId) {
 			try {
 				const expiresAt = record.expiresAt;
 				const revokedAt = record.revokedAt;
@@ -319,8 +285,8 @@ export class ApiKeyManager {
 							: (revokedAt ?? null),
 					enabled: record.enabled ?? true,
 				};
-				await this.cache.set(
-					`apikey:${keyHash}`,
+				await this.cache?.set(
+					cacheKey,
 					JSON.stringify(cacheRecord),
 					this.cacheTtl
 				);

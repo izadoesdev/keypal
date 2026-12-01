@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { MemoryCache } from "./core/cache";
 import { createKeys } from "./manager";
 import { MemoryStore } from "./storage/memory";
+import { ApiKeyErrorCode } from "./types/error-types";
 
 const ISO_DATE_REGEX = /^\d{4}-\d{2}-\d{2}T/;
 const SK_TEST_PREFIX_REGEX = /^sk_test_/;
@@ -1343,5 +1344,68 @@ describe("ApiKeyManager - Audit Logging", () => {
 			const logs = await keysNoContext.getLogs({ keyId: record.id });
 			expect(logs[0]?.data).toBeDefined();
 		});
+	});
+});
+
+describe("ApiKeyManager - verify re-checks the stored record", () => {
+	async function cachedKey() {
+		const storage = new MemoryStore();
+		const keys = createKeys({ prefix: "sk_", cache: true, storage });
+		const { key, record } = await keys.create({ ownerId: "user_1" });
+		// Warm the cache so the next verify goes through the cached path.
+		await keys.verify(key);
+		return { keys, storage, key, record };
+	}
+
+	// Changes written straight to storage stand in for another server or an
+	// admin tool, which cannot clear this process's cache.
+	it("rejects a cached key disabled elsewhere", async () => {
+		const { keys, storage, key, record } = await cachedKey();
+		await storage.update(record.id, { enabled: false });
+		const result = await keys.verify(key);
+		expect(result.valid).toBe(false);
+		expect(result.errorCode).toBe(ApiKeyErrorCode.DISABLED);
+	});
+
+	it("rejects a cached key revoked elsewhere", async () => {
+		const { keys, storage, key, record } = await cachedKey();
+		await storage.update(record.id, { revokedAt: new Date().toISOString() });
+		expect((await keys.verify(key)).errorCode).toBe(ApiKeyErrorCode.REVOKED);
+	});
+
+	it("rejects a cached key whose stored hash changed", async () => {
+		const { keys, storage, key, record } = await cachedKey();
+		await storage.delete(record.id);
+		await storage.save({ ...record, keyHash: "replaced" });
+		expect((await keys.verify(key)).errorCode).toBe(
+			ApiKeyErrorCode.INVALID_KEY
+		);
+	});
+
+	it("reports revoked before expired", async () => {
+		const storage = new MemoryStore();
+		const keys = createKeys({ prefix: "sk_", storage });
+		const { key, record } = await keys.create({
+			ownerId: "user_1",
+			expiresAt: "2020-01-01T00:00:00.000Z",
+		});
+		await storage.update(record.id, { revokedAt: new Date().toISOString() });
+		expect((await keys.verify(key)).errorCode).toBe(ApiKeyErrorCode.REVOKED);
+	});
+
+	it("accepts a lowercase bearer string", async () => {
+		const keys = createKeys({ prefix: "sk_" });
+		const { key } = await keys.create({ ownerId: "user_1" });
+		expect((await keys.verify(`bearer  ${key}`)).valid).toBe(true);
+	});
+
+	it("finds the key in x-api-key behind a Basic Authorization header", async () => {
+		const keys = createKeys({ prefix: "sk_" });
+		const { key } = await keys.create({ ownerId: "user_1" });
+		const headers = new Headers({
+			authorization: "Basic dXNlcjpwYXNz",
+			"x-api-key": key,
+		});
+		expect((await keys.verify(headers)).valid).toBe(true);
 	});
 });

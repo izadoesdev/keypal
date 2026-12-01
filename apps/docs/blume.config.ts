@@ -3,7 +3,7 @@ import { defineConfig } from "blume";
 export default defineConfig({
 	title: "keypal",
 	description:
-		"API keys for TypeScript: generate, hash, verify, scope, rotate, and revoke them, stored wherever you already keep data.",
+		"API keys for TypeScript. Issue keys, check them on every request, and revoke them everywhere at once. keypal stores only hashes, in the database you already run.",
 	logo: { image: "/logo.svg", text: "keypal", href: "/" },
 	// Every docs page lives under /docs; the landing page at / is pages/index.astro.
 	basePath: "/docs",
@@ -17,8 +17,13 @@ export default defineConfig({
 		],
 	},
 	theme: {
-		accent: { light: "oklch(0.5 0.12 162)", dark: "oklch(0.8 0.13 162)" },
+		// Brass, the color of a cut key: the one accent, for links and highlights.
+		accent: { light: "oklch(0.5 0.1 70)", dark: "oklch(0.8 0.11 80)" },
 		radius: "sm",
-		fonts: { display: "geist", body: "geist", mono: "geist-mono" },
+		fonts: {
+			display: { name: "Instrument Serif", weights: [400] },
+			body: "geist",
+			mono: "geist-mono",
+		},
 	},
 });

@@ -7,92 +7,74 @@ const { config } = data;
 const pageTitle = "keypal — API keys for TypeScript";
 const repo = "https://github.com/izadoesdev/keypal";
 
-const examples = [
+const routeCode = `import { keys } from "./keys";
+
+export async function GET(req: Request) {
+  const { record, errorCode } = await keys.verify(req.headers);
+  if (!record) return Response.json({ errorCode }, { status: 401 });
+
+  if (!keys.hasScope(record, "projects:read")) {
+    return new Response("Forbidden", { status: 403 });
+  }
+  return Response.json(await listProjects(record.ownerId));
+}`;
+
+const notes = [
   {
-    id: "issue",
-    label: "Issue",
-    title: "keys.ts",
-    code: `import { createKeys } from "keypal";
-import { RedisStore } from "keypal/redis";
-
-export const keys = createKeys({
-  prefix: "sk_live_",
-  storage: new RedisStore({ client: redis }),
-});
-
-// The secret comes back once; only its hash is stored.
-const { key, record } = await keys.create({
-  ownerId: "org_42",
-  scopes: ["read", "write"],
-  expiresAt: "2027-01-01T00:00:00Z",
-});`,
+    term: "Finds the key",
+    body: "in Authorization: Bearer or x-api-key, and prefers the header that carries your prefix.",
   },
   {
-    id: "verify",
-    label: "Verify",
-    title: "middleware.ts",
-    code: `// Authorization: Bearer sk_live_…  or  x-api-key: sk_live_…
-const { record, errorCode } = await keys.verify(req.headers);
-
-if (!record) {
-  // MISSING_KEY, INVALID_KEY, REVOKED, EXPIRED, DISABLED…
-  return Response.json({ error: errorCode }, { status: 401 });
-}
-
-if (!keys.hasScope(record, "write")) {
-  return Response.json({ error: "forbidden" }, { status: 403 });
-}`,
+    term: "Turns away junk early.",
+    body: "A key with the wrong prefix or length gets INVALID_FORMAT before it reaches storage.",
   },
   {
-    id: "table",
-    label: "Your table",
-    title: "keys.ts",
-    code: `// Already store keys? verify checks them and returns your row type.
-export const keys = createKeys({
-  prefix: "sk_live_",
-  storage: {
-    findByHash: async (keyHash) =>
-      (await db.query.apiKeys.findFirst({
-        where: eq(apiKeys.keyHash, keyHash),
-      })) ?? null,
-    update: async (id, { lastUsedAt }) => {
-      await db.update(apiKeys)
-        .set({ lastUsedAt: new Date(lastUsedAt) })
-        .where(eq(apiKeys.id, id));
-    },
+    term: "Says why it failed:",
+    body: "MISSING_KEY, INVALID_KEY, REVOKED, EXPIRED or DISABLED, so your error can be specific.",
   },
-});`,
+  {
+    term: "Notes when it was used,",
+    body: "writing lastUsedAt at most once a minute per key, so busy keys don't cost a write per request.",
   },
 ];
 
-const installs = [
-  { id: "npm", label: "npm", command: "npm install keypal" },
-  { id: "pnpm", label: "pnpm", command: "pnpm add keypal" },
-  { id: "bun", label: "bun", command: "bun add keypal" },
+const principles = [
   {
-    id: "agent",
-    label: "Agent prompt",
-    command: "Add API key auth to this app with keypal",
-    copy: "Add API key authentication to this app with the keypal npm package. Read https://keypal.dev/llms-full.txt for the API before writing code.",
+    title: "The secret is shown once.",
+    body: "keypal stores a SHA-256 or SHA-512 hash of each key, salted if you choose. A copy of your database is not a copy of your keys.",
   },
-];
-
-const pipeline = [
-  { step: "01", title: "Extract", detail: "Authorization: Bearer or x-api-key, preferring the value with your prefix." },
-  { step: "02", title: "Hash", detail: "SHA-256 or SHA-512 with your salt. Wrong prefix or length never reaches storage." },
-  { step: "03", title: "Look up", detail: "One read by hash, in Redis, SQL, or your own table." },
-  { step: "04", title: "Check", detail: "Revoked, then expired, then disabled. Each has its own error code." },
-  { step: "05", title: "Track", detail: "lastUsedAt, written at most once a minute per key by default." },
+  {
+    title: "Revoking takes effect at once.",
+    body: "verify reads the stored record on every call, so a key revoked on one server stops working on all of them.",
+  },
+  {
+    title: "Scopes say what a key may do.",
+    body: "Grant scopes everywhere or for one resource, and let a broad scope imply the narrow ones it replaced.",
+  },
+  {
+    title: "A usage write can't undo a revoke.",
+    body: "Every adapter writes only the fields it changes, so two writes landing together never overwrite each other.",
+  },
+  {
+    title: "Your own table works too.",
+    body: "Already storing keys? Give keypal a findByHash function and verify returns your rows, with your types.",
+  },
+  {
+    title: "An audit trail, when you want one.",
+    body: "Turn on audit logs to record who created, rotated, disabled or revoked each key, and query them later.",
+  },
 ];
 
 const adapters = [
-  { name: "Redis", path: "keypal/redis", peer: "ioredis", href: "/docs/storage/redis" },
-  { name: "Drizzle", path: "keypal/drizzle", peer: "drizzle-orm", href: "/docs/storage/drizzle" },
-  { name: "Kysely", path: "keypal/kysely", peer: "kysely", href: "/docs/storage/kysely" },
-  { name: "Prisma", path: "keypal/prisma", peer: "@prisma/client", href: "/docs/storage/prisma" },
-  { name: "Memory", path: "keypal/memory", peer: "nothing", href: "/docs/storage/memory" },
-  { name: "Your own", path: "{ findByHash }", peer: "nothing", href: "/docs/storage/custom-storage" },
+  { name: "Redis", import: "keypal/redis", install: "ioredis", fits: "Redis, single node or Sentinel", href: "/docs/storage/redis" },
+  { name: "Drizzle", import: "keypal/drizzle", install: "drizzle-orm", fits: "PostgreSQL, MySQL, MariaDB, SQLite", href: "/docs/storage/drizzle" },
+  { name: "Kysely", import: "keypal/kysely", install: "kysely", fits: "PostgreSQL, MySQL, MariaDB, SQLite", href: "/docs/storage/kysely" },
+  { name: "Prisma", import: "keypal/prisma", install: "@prisma/client", fits: "PostgreSQL", href: "/docs/storage/prisma" },
+  { name: "Memory", import: "keypal/memory", install: "nothing", fits: "Tests and local development", href: "/docs/storage/memory" },
+  { name: "Your table", import: "{ findByHash }", install: "nothing", fits: "Any table you already have", href: "/docs/storage/custom-storage" },
 ];
+
+const numerals = ["i", "ii", "iii", "iv", "v", "vi"];
 ---
 
 <PageLayout
@@ -109,297 +91,171 @@ const adapters = [
   siteUrl={config.site}
   themeMode={config.theme.mode}
 >
-  <div class="kp-frame relative mx-auto w-full max-w-6xl border-border sm:border-x">
+  <div class="kp">
     <!-- Hero -->
-    <section class="kp-hero relative overflow-hidden">
-      <div class="kp-dots pointer-events-none absolute inset-0" aria-hidden="true"></div>
-      <div class="relative grid gap-12 px-5 pt-14 pb-16 sm:px-10 sm:pt-20 lg:grid-cols-[minmax(0,1.12fr)_minmax(0,1fr)] lg:items-center lg:gap-12 lg:pb-20">
-        <div class="min-w-0">
-          <a
-            class="group inline-flex items-center gap-2 rounded-full border border-border bg-background/70 py-1 pr-3 pl-1 text-muted-foreground text-xs backdrop-blur transition-colors hover:text-foreground"
-            href={repo}
-            rel="noopener noreferrer"
-            target="_blank"
-          >
-            <span class="rounded-full bg-muted px-2 py-0.5 font-medium text-foreground">MIT</span>
-            Open source on GitHub
-            <span aria-hidden="true" class="transition-transform group-hover:translate-x-0.5">→</span>
-          </a>
-          <h1 class="mt-6 font-display font-semibold text-[2.4rem] text-foreground leading-[1.04] tracking-tight sm:text-5xl xl:text-[3.25rem]">
-            API keys for TypeScript.
-            <span class="block text-muted-foreground">Hashed, scoped, revocable.</span>
+    <section class="kp-hero">
+      <div class="kp-wrap grid gap-14 pt-16 pb-20 sm:pt-24 lg:grid-cols-[minmax(0,1.05fr)_minmax(0,1fr)] lg:items-center lg:gap-16 lg:pb-28">
+        <div class="kp-rise">
+          <p class="kp-label">API key management for TypeScript</p>
+          <h1 class="kp-display mt-6 text-[3.4rem] sm:text-[4.6rem] lg:text-[5.2rem]">
+            Hand out API keys.<br />
+            <span class="kp-brass">Take them back.</span>
           </h1>
-          <p class="mt-6 max-w-md text-base text-muted-foreground leading-relaxed sm:text-[1.05rem]">
-            Issue keys, check them on every request, and revoke them from anywhere.
-            Stored in Redis or the database you already run.
+          <p class="mt-7 max-w-[30rem] text-[1.075rem] text-muted-foreground leading-[1.65]">
+            keypal issues API keys, checks them on every request, and revokes them everywhere at
+            once. It keeps only a hash, in Redis or the database you already run.
           </p>
-          <div class="mt-8 flex flex-wrap items-center gap-3">
-            <a
-              class="inline-flex h-10 items-center gap-2 rounded-blume bg-foreground px-5 font-medium text-background text-sm transition-opacity hover:opacity-85"
-              href="/docs/getting-started/quick-start"
-            >
-              Get started <span aria-hidden="true">→</span>
+          <div class="mt-9 flex flex-wrap items-center gap-x-6 gap-y-4">
+            <a class="kp-btn" href="/docs/getting-started/quick-start">
+              Read the quick start
+              <span aria-hidden="true">→</span>
             </a>
-            <a
-              class="inline-flex h-10 items-center rounded-blume px-4 font-medium text-foreground text-sm transition-colors hover:bg-muted"
-              href="/docs"
-            >
-              Read the docs
-            </a>
-          </div>
-
-          <div class="kp-tabs mt-10 max-w-md overflow-hidden rounded-blume border border-border bg-background" data-tabs>
-            <div class="flex border-border border-b text-xs" role="tablist" aria-label="Install">
-              {
-                installs.map((item, index) => (
-                  <button
-                    aria-controls={`install-${item.id}`}
-                    aria-selected={index === 0 ? "true" : "false"}
-                    class="kp-tab px-3 py-2 font-medium text-muted-foreground transition-colors hover:text-foreground aria-selected:text-foreground"
-                    data-tab={item.id}
-                    role="tab"
-                    type="button"
-                  >
-                    {item.label}
-                  </button>
-                ))
-              }
-            </div>
-            {
-              installs.map((item, index) => (
-                <div
-                  class="flex items-center gap-3 px-4 py-3"
-                  data-panel={item.id}
-                  hidden={index !== 0}
-                  id={`install-${item.id}`}
-                  role="tabpanel"
-                >
-                  <span aria-hidden="true" class="font-mono text-muted-foreground text-sm">
-                    {item.id === "agent" ? "›" : "$"}
-                  </span>
-                  <code class="min-w-0 flex-1 truncate font-mono text-foreground text-sm">{item.command}</code>
-                  <button
-                    aria-label={`Copy ${item.label} command`}
-                    class="kp-copy shrink-0 rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-                    data-copy={item.copy ?? item.command}
-                    type="button"
-                  >
-                    <svg aria-hidden="true" class="kp-copy-icon" fill="none" height="14" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" viewBox="0 0 24 24" width="14"><rect height="13" rx="2" width="13" x="9" y="9"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
-                    <svg aria-hidden="true" class="kp-check-icon" fill="none" height="14" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" viewBox="0 0 24 24" width="14"><path d="M20 6 9 17l-5-5"></path></svg>
-                  </button>
-                </div>
-              ))
-            }
+            <button class="kp-install group" data-copy="npm install keypal" type="button" aria-label="Copy install command">
+              <span class="text-muted-foreground">$</span>
+              npm install keypal
+              <span class="kp-install-hint" data-copy-label>copy</span>
+            </button>
           </div>
         </div>
 
-        <div class="kp-window min-w-0 overflow-hidden rounded-xl border border-border bg-background shadow-[0_24px_60px_-30px_rgb(0_0_0/0.45)]" data-tabs>
-          <div class="flex items-center justify-between gap-3 border-border border-b bg-muted/40 px-3">
-            <div class="flex text-xs" role="tablist" aria-label="Examples">
-              {
-                examples.map((example, index) => (
-                  <button
-                    aria-controls={`example-${example.id}`}
-                    aria-selected={index === 0 ? "true" : "false"}
-                    class="kp-tab relative px-3 py-2.5 font-medium text-muted-foreground transition-colors hover:text-foreground aria-selected:text-foreground"
-                    data-tab={example.id}
-                    role="tab"
-                    type="button"
-                  >
-                    {example.label}
-                  </button>
-                ))
-              }
+        <!-- Live specimen -->
+        <div class="kp-rise kp-rise-2">
+          <div class="kp-specimen" data-specimen>
+            <div class="flex items-center justify-between gap-4 border-border border-b px-5 py-3.5">
+              <p class="kp-label">A real key, made in your browser</p>
+              <span class="kp-pill" data-status="active" data-specimen-status>active</span>
             </div>
-            <div aria-hidden="true" class="hidden gap-1.5 sm:flex">
-              <span class="size-2.5 rounded-full bg-border"></span>
-              <span class="size-2.5 rounded-full bg-border"></span>
-              <span class="size-2.5 rounded-full bg-border"></span>
+            <dl class="kp-fields">
+              <div>
+                <dt>Key <span class="text-muted-foreground/70">· shown once</span></dt>
+                <dd class="kp-mono text-foreground" data-specimen-key>kp_live_••••••••••••••••••••••••••••••••</dd>
+              </div>
+              <div>
+                <dt>Stored <span class="text-muted-foreground/70">· sha256</span></dt>
+                <dd class="kp-mono text-muted-foreground" data-specimen-hash>computing…</dd>
+              </div>
+              <div>
+                <dt>Scopes</dt>
+                <dd class="flex gap-1.5"><span class="kp-tag">read</span><span class="kp-tag">write</span></dd>
+              </div>
+            </dl>
+            <div class="flex flex-wrap gap-2 border-border border-t px-5 py-4">
+              <button class="kp-action kp-action-primary" data-specimen-verify type="button">Verify a request</button>
+              <button class="kp-action" data-specimen-revoke type="button">Revoke</button>
+              <button class="kp-action ml-auto" data-specimen-new type="button">New key</button>
             </div>
+            <pre class="kp-console" aria-live="polite" data-specimen-out><span class="text-muted-foreground">// Press "Verify a request".</span></pre>
           </div>
+          <p class="mt-3 text-muted-foreground text-xs">
+            The hash is the same one keypal stores for this key with no salt.
+          </p>
+        </div>
+      </div>
+      <svg class="kp-bitting" aria-hidden="true" preserveAspectRatio="none" viewBox="0 0 1200 24">
+        <path d="M0 4 H300 L318 20 L336 8 L354 20 L372 12 L390 20 L408 6 L426 20 L444 14 L462 4 H1200"></path>
+      </svg>
+    </section>
+
+    <!-- Protect a route -->
+    <section class="kp-wrap grid gap-12 py-20 sm:py-28 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)] lg:gap-16">
+      <div>
+        <p class="kp-label">keys.verify</p>
+        <h2 class="kp-display mt-5 text-[2.6rem] sm:text-[3.2rem]">One call guards a route.</h2>
+        <dl class="mt-10 space-y-6">
           {
-            examples.map((example, index) => (
-              <div
-                class="kp-code"
-                data-panel={example.id}
-                hidden={index !== 0}
-                id={`example-${example.id}`}
-                role="tabpanel"
-              >
-                <CodeBlock code={example.code} icons={false} lang="ts" title={example.title} />
+            notes.map((note) => (
+              <div class="text-[0.95rem] leading-relaxed">
+                <dt class="inline font-medium text-foreground">{note.term}</dt>{" "}
+                <dd class="inline text-muted-foreground">{note.body}</dd>
               </div>
             ))
           }
-        </div>
+        </dl>
+        <a class="kp-link mt-10 inline-block" href="/docs/api-reference/verification">Everything verify checks →</a>
+      </div>
+      <div class="kp-code min-w-0 self-center">
+        <CodeBlock code={routeCode} lang="ts" title="app/api/projects/route.ts" />
       </div>
     </section>
 
-    <!-- How verify works -->
-    <section class="border-border border-t">
-      <div class="flex flex-wrap items-end justify-between gap-4 px-5 pt-14 pb-8 sm:px-10">
-        <div>
-          <p class="font-mono text-muted-foreground text-xs uppercase tracking-[0.16em]">keys.verify(request)</p>
-          <h2 class="mt-3 font-display font-semibold text-2xl text-foreground tracking-tight sm:text-3xl">
-            One call, five checks.
-          </h2>
+    <!-- Principles -->
+    <section class="kp-band">
+      <div class="kp-wrap py-20 sm:py-28">
+        <div class="max-w-2xl">
+          <p class="kp-label">What you can count on</p>
+          <h2 class="kp-display mt-5 text-[2.6rem] sm:text-[3.2rem]">Small library. Firm guarantees.</h2>
         </div>
-        <a class="text-muted-foreground text-sm transition-colors hover:text-foreground" href="/docs/api-reference/verification">
-          How verification works →
-        </a>
-      </div>
-      <ol class="grid border-border border-t sm:grid-cols-2 lg:grid-cols-5">
-        {
-          pipeline.map((item) => (
-            <li class="kp-cell border-border border-b p-5 sm:px-6 lg:border-b-0 lg:not-last:border-r">
-              <span class="font-mono text-accent text-xs">{item.step}</span>
-              <h3 class="mt-3 font-medium text-foreground">{item.title}</h3>
-              <p class="mt-2 text-muted-foreground text-sm leading-relaxed">{item.detail}</p>
-            </li>
-          ))
-        }
-      </ol>
-    </section>
-
-    <!-- Features -->
-    <section class="border-border border-t">
-      <div class="px-5 pt-14 pb-8 sm:px-10">
-        <h2 class="font-display font-semibold text-2xl text-foreground tracking-tight sm:text-3xl">
-          Everything an API key needs.{" "}
-          <span class="text-muted-foreground">Nothing it doesn't.</span>
-        </h2>
-      </div>
-      <div class="grid border-border border-t sm:grid-cols-2 lg:grid-cols-3">
-        <div class="kp-feature">
-          <span class="kp-num">01</span>
-          <h3>Only hashes are stored</h3>
-          <p>A leaked database holds hashes, not working keys. Comparisons are timing-safe.</p>
-          <div class="kp-visual font-mono text-xs">
-            <span class="text-muted-foreground">sk_live_9fK2…</span>
-            <span aria-hidden="true" class="text-muted-foreground/60">→</span>
-            <span class="kp-chip">a3f9e1…c07b</span>
-          </div>
-        </div>
-        <div class="kp-feature">
-          <span class="kp-num">02</span>
-          <h3>Scopes, per key and resource</h3>
-          <p>Grant scopes everywhere or for one resource, and let a broad scope imply narrower ones.</p>
-          <div class="kp-visual flex-wrap font-mono text-xs">
-            <span class="kp-chip">read</span>
-            <span class="kp-chip">write</span>
-            <span class="kp-chip">project:42 → deploy</span>
-          </div>
-        </div>
-        <div class="kp-feature">
-          <span class="kp-num">03</span>
-          <h3>A clear lifecycle</h3>
-          <p>Expire, disable, rotate, and revoke. A revoke applies on every server at once.</p>
-          <div class="kp-visual flex-wrap font-mono text-xs">
-            <span class="kp-status kp-status-active">active</span>
-            <span class="kp-status kp-status-muted">disabled</span>
-            <span class="kp-status kp-status-warn">expired</span>
-            <span class="kp-status kp-status-bad">revoked</span>
-          </div>
-        </div>
-        <div class="kp-feature">
-          <span class="kp-num">04</span>
-          <h3>Safe under concurrent writes</h3>
-          <p>Updates write only the fields they change, so a usage write can't undo a revoke.</p>
-          <div class="kp-visual font-mono text-xs">
-            <span class="kp-chip">revokedAt</span>
-            <span aria-hidden="true" class="text-muted-foreground/60">+</span>
-            <span class="kp-chip">lastUsedAt</span>
-            <span aria-hidden="true" class="text-muted-foreground/60">=</span>
-            <span class="text-foreground">both kept</span>
-          </div>
-        </div>
-        <div class="kp-feature">
-          <span class="kp-num">05</span>
-          <h3>Light to install</h3>
-          <p>About 260 KB with its one dependency. Database clients are optional peers you already have.</p>
-          <div class="kp-visual font-mono text-xs">
-            <span class="kp-chip">keypal</span>
-            <span aria-hidden="true" class="text-muted-foreground/60">+</span>
-            <span class="kp-chip">nanoid</span>
-          </div>
-        </div>
-        <div class="kp-feature">
-          <span class="kp-num">06</span>
-          <h3>Audit logs, if you want them</h3>
-          <p>Record who created, rotated, or revoked each key, and query the history.</p>
-          <div class="kp-visual font-mono text-xs">
-            <span class="text-muted-foreground">12:04</span>
-            <span class="kp-status kp-status-bad">revoked</span>
-            <span class="truncate text-muted-foreground">key_8f2 · by admin</span>
-          </div>
-        </div>
+        <ol class="mt-14 grid gap-x-14 gap-y-12 sm:grid-cols-2 lg:grid-cols-3">
+          {
+            principles.map((item, index) => (
+              <li class="kp-principle">
+                <span class="kp-numeral">{numerals[index]}</span>
+                <h3 class="mt-3 font-medium text-[1.05rem] text-foreground">{item.title}</h3>
+                <p class="mt-2 text-[0.95rem] text-muted-foreground leading-relaxed">{item.body}</p>
+              </li>
+            ))
+          }
+        </ol>
       </div>
     </section>
 
     <!-- Storage -->
-    <section class="border-border border-t">
-      <div class="flex flex-wrap items-end justify-between gap-4 px-5 pt-14 pb-8 sm:px-10">
-        <div>
-          <h2 class="font-display font-semibold text-2xl text-foreground tracking-tight sm:text-3xl">
-            Keep keys where your data lives.
-          </h2>
-          <p class="mt-3 max-w-lg text-muted-foreground text-sm leading-relaxed">
-            Each adapter has its own import path, and its database client is an optional peer.
+    <section class="kp-wrap py-20 sm:py-28">
+      <div class="flex flex-wrap items-end justify-between gap-6">
+        <div class="max-w-xl">
+          <p class="kp-label">Storage</p>
+          <h2 class="kp-display mt-5 text-[2.6rem] sm:text-[3.2rem]">Keep keys next to your data.</h2>
+          <p class="mt-5 text-muted-foreground leading-relaxed">
+            The core has no database dependencies. Import the adapter you need and install its
+            client; nothing else comes along.
           </p>
         </div>
-        <a class="text-muted-foreground text-sm transition-colors hover:text-foreground" href="/docs/storage/overview">
-          Compare adapters →
-        </a>
+        <a class="kp-link" href="/docs/storage/overview">Choosing an adapter →</a>
       </div>
-      <div class="grid grid-cols-2 border-border border-t lg:grid-cols-3">
-        {
-          adapters.map((adapter) => (
-            <a class="kp-adapter group" href={adapter.href}>
-              <span class="flex items-center justify-between font-medium text-foreground">
-                {adapter.name}
-                <span aria-hidden="true" class="text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100">→</span>
-              </span>
-              <span class="mt-1.5 block truncate font-mono text-muted-foreground text-xs">{adapter.path}</span>
-              <span class="mt-0.5 block truncate font-mono text-[11px] text-muted-foreground/70">peer: {adapter.peer}</span>
-            </a>
-          ))
-        }
+      <div class="mt-12 overflow-x-auto">
+        <table class="kp-table">
+          <thead>
+            <tr><th>Adapter</th><th>Import</th><th>Also install</th><th>Fits</th></tr>
+          </thead>
+          <tbody>
+            {
+              adapters.map((adapter) => (
+                <tr>
+                  <td><a class="font-medium text-foreground hover:text-[var(--kp-brass)]" href={adapter.href}>{adapter.name}</a></td>
+                  <td class="kp-mono">{adapter.import}</td>
+                  <td class="kp-mono">{adapter.install}</td>
+                  <td class="text-muted-foreground">{adapter.fits}</td>
+                </tr>
+              ))
+            }
+          </tbody>
+        </table>
       </div>
     </section>
 
-    <!-- CTA -->
-    <section class="kp-hero relative overflow-hidden border-border border-t">
-      <div class="kp-dots kp-dots-soft pointer-events-none absolute inset-0" aria-hidden="true"></div>
-      <div class="relative flex flex-col items-start gap-6 px-5 py-16 sm:px-10 md:flex-row md:items-center md:justify-between">
-        <h2 class="font-display font-semibold text-2xl text-foreground tracking-tight sm:text-3xl">
-          Your first verified request,
-          <span class="block text-muted-foreground">five minutes from now.</span>
+    <!-- Close -->
+    <section class="kp-hero kp-close">
+      <svg class="kp-bitting kp-bitting-top" aria-hidden="true" preserveAspectRatio="none" viewBox="0 0 1200 24">
+        <path d="M0 20 H740 L758 4 L776 16 L794 4 L812 12 L830 4 L848 18 L866 4 L884 10 L902 20 H1200"></path>
+      </svg>
+      <div class="kp-wrap flex flex-col items-start gap-8 py-20 sm:py-28 lg:flex-row lg:items-end lg:justify-between">
+        <h2 class="kp-display text-[2.8rem] sm:text-[4rem]">
+          Add API keys<br /><span class="kp-brass">this afternoon.</span>
         </h2>
-        <div class="flex flex-wrap gap-3">
-          <a
-            class="inline-flex h-10 items-center gap-2 rounded-blume bg-foreground px-5 font-medium text-background text-sm transition-opacity hover:opacity-85"
-            href="/docs/getting-started/quick-start"
-          >
-            Quick start <span aria-hidden="true">→</span>
-          </a>
-          <a
-            class="inline-flex h-10 items-center rounded-blume border border-border px-5 font-medium text-foreground text-sm transition-colors hover:bg-muted"
-            href={repo}
-            rel="noopener noreferrer"
-            target="_blank"
-          >
-            GitHub
-          </a>
+        <div class="flex flex-wrap items-center gap-x-6 gap-y-4">
+          <a class="kp-btn" href="/docs/getting-started/quick-start">Read the quick start <span aria-hidden="true">→</span></a>
+          <a class="kp-link" href={repo} rel="noopener noreferrer" target="_blank">Star on GitHub</a>
         </div>
       </div>
     </section>
   </div>
 
   <footer class="border-border border-t" slot="footer">
-    <div class="mx-auto flex w-full max-w-6xl flex-wrap items-center justify-between gap-4 px-5 py-8 text-muted-foreground text-sm sm:px-10">
-      <span>keypal · MIT licensed</span>
-      <nav class="flex gap-5" aria-label="Footer">
+    <div class="kp-wrap flex flex-wrap items-center justify-between gap-4 py-8 text-muted-foreground text-sm">
+      <span>keypal is MIT licensed.</span>
+      <nav aria-label="Footer" class="flex gap-6">
         <a class="hover:text-foreground" href="/docs">Docs</a>
-        <a class="hover:text-foreground" href="/llms-full.txt">llms.txt</a>
+        <a class="hover:text-foreground" href="/llms-full.txt">llms-full.txt</a>
         <a class="hover:text-foreground" href={repo} rel="noopener noreferrer" target="_blank">GitHub</a>
         <a class="hover:text-foreground" href="https://www.npmjs.com/package/keypal" rel="noopener noreferrer" target="_blank">npm</a>
       </nav>
@@ -408,201 +264,395 @@ const adapters = [
 </PageLayout>
 
 <style>
-  .kp-dots {
-    background-image: radial-gradient(circle at 1px 1px, var(--blume-border) 1px, transparent 0);
-    background-size: 22px 22px;
-    mask-image: radial-gradient(ellipse 70% 60% at 30% 35%, #000 20%, transparent 75%);
+  .kp-wrap {
+    margin-inline: auto;
+    width: 100%;
+    max-width: 72rem;
+    padding-inline: 1.25rem;
   }
-  .kp-dots-soft {
-    mask-image: radial-gradient(ellipse 60% 90% at 80% 50%, #000 10%, transparent 70%);
+  @media (min-width: 640px) {
+    .kp-wrap {
+      padding-inline: 2.5rem;
+    }
   }
-  .kp-tab[aria-selected="true"]::after {
+
+  .kp-display {
+    font-family: var(--blume-font-display);
+    font-weight: 400;
+    letter-spacing: -0.015em;
+    line-height: 0.98;
+    color: var(--blume-foreground);
+    text-wrap: balance;
+  }
+  .kp-brass {
+    color: var(--kp-brass);
+  }
+  .kp-label {
+    font-family: var(--blume-font-mono);
+    font-size: 0.7rem;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    color: var(--blume-muted-foreground);
+  }
+  .kp-mono {
+    font-family: var(--blume-font-mono);
+    font-size: 0.8rem;
+  }
+
+  /* Hero atmosphere: a soft brass glow and paper grain. */
+  .kp-hero {
+    position: relative;
+    isolation: isolate;
+    overflow: hidden;
+  }
+  .kp-hero::before {
     content: "";
     position: absolute;
-    inset: auto 0.75rem -1px;
-    height: 1px;
-    background: var(--blume-foreground);
+    inset: -20% -10% auto auto;
+    width: 60rem;
+    height: 40rem;
+    z-index: -1;
+    background: radial-gradient(closest-side, color-mix(in oklch, var(--kp-brass) 16%, transparent), transparent);
+    filter: blur(10px);
   }
-  .kp-tabs .kp-tab {
-    position: relative;
+  .kp-hero::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    opacity: 0.05;
+    pointer-events: none;
+    background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='160' height='160'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2' stitchTiles='stitch'/></filter><rect width='100%' height='100%' filter='url(%23n)'/></svg>");
   }
-  .kp-code :global(figure),
-  .kp-code :global(pre) {
-    margin: 0 !important;
-    border: 0 !important;
-    border-radius: 0 !important;
+  .kp-close::before {
+    inset: auto auto -30% -10%;
   }
-  .kp-code :global(pre) {
-    font-size: 13px;
-    line-height: 1.65;
-    padding-top: 1.25rem !important;
-  }
-  /* The tab bar names the example, so drop the block's own header row. */
-  .kp-code :global(pre)::before {
-    display: none !important;
-  }
-  .kp-copy .kp-check-icon,
-  .kp-copy[data-copied] .kp-copy-icon {
-    display: none;
-  }
-  .kp-copy[data-copied] .kp-check-icon {
+
+  .kp-bitting {
     display: block;
-    color: var(--blume-accent);
+    width: 100%;
+    height: 24px;
+    fill: none;
+    stroke: var(--blume-border);
+    stroke-width: 1;
+    vector-effect: non-scaling-stroke;
   }
-  .kp-feature {
-    position: relative;
-    display: flex;
-    flex-direction: column;
-    gap: 0.5rem;
-    padding: 1.75rem 1.5rem;
-    border-bottom: 1px solid var(--blume-border);
-  }
-  @media (min-width: 640px) {
-    .kp-feature {
-      padding: 2rem 2.5rem;
-    }
-    .kp-feature:nth-child(odd) {
-      border-right: 1px solid var(--blume-border);
-    }
-  }
-  @media (min-width: 1024px) {
-    .kp-feature {
-      padding: 2rem;
-    }
-    .kp-feature:nth-child(odd) {
-      border-right: 0;
-    }
-    .kp-feature:not(:nth-child(3n)) {
-      border-right: 1px solid var(--blume-border);
-    }
-    .kp-feature:nth-last-child(-n + 3) {
-      border-bottom: 0;
-    }
-  }
-  .kp-feature h3 {
-    color: var(--blume-foreground);
+
+  .kp-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.6rem;
+    height: 2.75rem;
+    padding-inline: 1.35rem;
+    border-radius: 999px;
+    background: var(--blume-foreground);
+    color: var(--blume-background);
     font-weight: 500;
+    font-size: 0.925rem;
+    transition: transform 160ms ease, opacity 160ms ease;
   }
-  .kp-feature p {
-    color: var(--blume-muted-foreground);
-    font-size: 0.875rem;
-    line-height: 1.6;
+  .kp-btn:hover {
+    opacity: 0.88;
   }
-  .kp-num {
+  .kp-btn:active {
+    transform: translateY(1px);
+  }
+  .kp-link {
+    color: var(--blume-foreground);
+    font-size: 0.925rem;
+    text-decoration: underline;
+    text-decoration-color: color-mix(in oklch, var(--kp-brass) 60%, transparent);
+    text-underline-offset: 0.3em;
+    transition: text-decoration-color 160ms;
+  }
+  .kp-link:hover {
+    text-decoration-color: var(--kp-brass);
+  }
+  .kp-install {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.65rem;
     font-family: var(--blume-font-mono);
+    font-size: 0.85rem;
+    color: var(--blume-foreground);
+  }
+  .kp-install-hint {
+    font-size: 0.7rem;
+    color: var(--blume-muted-foreground);
+    border: 1px solid var(--blume-border);
+    border-radius: 999px;
+    padding: 0.1rem 0.5rem;
+    transition: color 160ms, border-color 160ms;
+  }
+  .kp-install:hover .kp-install-hint,
+  .kp-install[data-copied] .kp-install-hint {
+    color: var(--kp-brass);
+    border-color: color-mix(in oklch, var(--kp-brass) 50%, transparent);
+  }
+
+  /* Specimen card */
+  .kp-specimen {
+    border: 1px solid var(--blume-border);
+    border-radius: 14px;
+    background: color-mix(in oklch, var(--blume-background) 88%, transparent);
+    backdrop-filter: blur(8px);
+    box-shadow:
+      0 1px 0 color-mix(in oklch, var(--blume-foreground) 4%, transparent),
+      0 30px 70px -40px color-mix(in oklch, var(--kp-brass) 45%, transparent);
+    overflow: hidden;
+  }
+  .kp-fields {
+    display: grid;
+    gap: 1.1rem;
+    padding: 1.25rem;
+  }
+  .kp-fields dt {
     font-size: 0.75rem;
     color: var(--blume-muted-foreground);
+    margin-bottom: 0.35rem;
   }
-  .kp-visual {
-    margin-top: auto;
-    padding-top: 1.25rem;
-    display: flex;
-    align-items: center;
-    gap: 0.5rem;
-    min-width: 0;
+  .kp-fields dd {
+    overflow-wrap: anywhere;
+    line-height: 1.5;
   }
-  .kp-chip {
+  .kp-tag {
+    font-family: var(--blume-font-mono);
+    font-size: 0.75rem;
     border: 1px solid var(--blume-border);
     background: var(--blume-muted);
-    color: var(--blume-foreground);
     border-radius: 6px;
-    padding: 0.2rem 0.5rem;
-    white-space: nowrap;
+    padding: 0.1rem 0.45rem;
   }
-  .kp-status {
+  .kp-pill {
+    font-family: var(--blume-font-mono);
+    font-size: 0.7rem;
     border-radius: 999px;
-    padding: 0.15rem 0.55rem;
+    padding: 0.15rem 0.6rem;
     border: 1px solid currentColor;
+    transition: color 200ms, background-color 200ms;
+  }
+  .kp-pill[data-status="active"] {
+    color: oklch(0.62 0.12 155);
+    background: oklch(0.62 0.12 155 / 0.1);
+  }
+  .kp-pill[data-status="revoked"] {
+    color: oklch(0.62 0.18 28);
+    background: oklch(0.62 0.18 28 / 0.1);
+  }
+  .kp-action {
+    font-size: 0.8rem;
+    font-weight: 500;
+    height: 2rem;
+    padding-inline: 0.85rem;
+    border-radius: 999px;
+    border: 1px solid var(--blume-border);
+    color: var(--blume-foreground);
+    transition: background-color 160ms, opacity 160ms;
+  }
+  .kp-action:hover:not(:disabled) {
+    background: var(--blume-muted);
+  }
+  .kp-action:disabled {
+    opacity: 0.4;
+    cursor: not-allowed;
+  }
+  .kp-action-primary {
+    background: var(--blume-foreground);
+    color: var(--blume-background);
+    border-color: transparent;
+  }
+  .kp-action-primary:hover:not(:disabled) {
+    background: var(--blume-foreground);
+    opacity: 0.88;
+  }
+  .kp-console {
+    margin: 0;
+    min-height: 6.4rem;
+    padding: 1rem 1.25rem;
+    border-top: 1px solid var(--blume-border);
+    background: var(--blume-code-background);
+    font-family: var(--blume-font-mono);
+    font-size: 0.75rem;
+    line-height: 1.6;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    color: var(--blume-foreground);
+  }
+
+  .kp-code :global(pre) {
+    font-size: 13px;
+    line-height: 1.7;
+  }
+
+  /* Principles band */
+  .kp-band {
+    border-block: 1px solid var(--blume-border);
+    background: var(--blume-muted);
+  }
+  /* Blume sets headings in the display face; small headings read better in the sans. */
+  .kp h3 {
+    font-family: var(--blume-font-body);
+    letter-spacing: -0.01em;
+  }
+  .kp-principle {
+    border-top: 1px solid var(--blume-border);
+    padding-top: 1.25rem;
+  }
+  .kp-numeral {
+    font-family: var(--blume-font-display);
+    font-size: 1.6rem;
+    line-height: 1;
+    color: var(--kp-brass);
+  }
+
+  /* Storage table */
+  .kp-table {
+    width: 100%;
+    min-width: 40rem;
+    border-collapse: collapse;
+    font-size: 0.925rem;
+  }
+  .kp-table th {
+    text-align: left;
+    font-family: var(--blume-font-mono);
+    font-size: 0.7rem;
+    font-weight: 400;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    color: var(--blume-muted-foreground);
+    padding: 0 1rem 0.85rem 0;
+    border-bottom: 1px solid var(--blume-foreground);
+  }
+  .kp-table td {
+    padding: 1.05rem 1rem 1.05rem 0;
+    border-bottom: 1px solid var(--blume-border);
+    color: var(--blume-foreground);
     white-space: nowrap;
   }
-  .kp-status-active {
-    color: oklch(0.6 0.13 162);
-    background: oklch(0.6 0.13 162 / 0.1);
-  }
-  .kp-status-muted {
+  .kp-table td.kp-mono {
     color: var(--blume-muted-foreground);
-    background: var(--blume-muted);
   }
-  .kp-status-warn {
-    color: oklch(0.68 0.14 70);
-    background: oklch(0.68 0.14 70 / 0.1);
+
+  /* Load-in */
+  .kp-rise {
+    animation: kp-rise 700ms cubic-bezier(0.2, 0.7, 0.2, 1) both;
   }
-  .kp-status-bad {
-    color: oklch(0.62 0.19 25);
-    background: oklch(0.62 0.19 25 / 0.1);
+  .kp-rise-2 {
+    animation-delay: 140ms;
   }
-  .kp-adapter {
-    display: block;
-    padding: 1.5rem;
-    border-bottom: 1px solid var(--blume-border);
-    transition: background-color 150ms;
-  }
-  .kp-adapter:hover {
-    background: var(--blume-muted);
-  }
-  .kp-adapter:nth-child(odd) {
-    border-right: 1px solid var(--blume-border);
-  }
-  .kp-adapter:nth-last-child(-n + 2) {
-    border-bottom: 0;
-  }
-  @media (min-width: 640px) {
-    .kp-adapter {
-      padding: 1.75rem 2.5rem;
+  @keyframes kp-rise {
+    from {
+      opacity: 0;
+      transform: translateY(12px);
     }
   }
-  @media (min-width: 1024px) {
-    .kp-adapter {
-      padding: 1.75rem 2rem;
-    }
-    .kp-adapter:nth-child(odd) {
-      border-right: 0;
-    }
-    .kp-adapter:not(:nth-child(3n)) {
-      border-right: 1px solid var(--blume-border);
-    }
-    .kp-adapter:nth-last-child(-n + 3) {
-      border-bottom: 0;
+  @media (prefers-reduced-motion: reduce) {
+    .kp-rise {
+      animation: none;
     }
   }
 </style>
 
 <script>
-  for (const group of document.querySelectorAll<HTMLElement>("[data-tabs]")) {
-    const tabs = [...group.querySelectorAll<HTMLButtonElement>("[data-tab]")];
-    const panels = [...group.querySelectorAll<HTMLElement>("[data-panel]")];
-    const select = (tab: HTMLButtonElement) => {
-      for (const other of tabs) {
-        other.setAttribute("aria-selected", String(other === tab));
-        other.tabIndex = other === tab ? 0 : -1;
-      }
-      for (const panel of panels) {
-        panel.hidden = panel.dataset.panel !== tab.dataset.tab;
-      }
+  const ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+  const PREFIX = "kp_live_";
+  const LENGTH = 32;
+
+  // Same rule as keypal's generateKey: nanoid over A–Z, a–z, 0–9.
+  function generateKey(): string {
+    const bytes = crypto.getRandomValues(new Uint8Array(LENGTH * 2));
+    let out = "";
+    for (const byte of bytes) {
+      if (byte < 248) out += ALPHABET[byte % ALPHABET.length];
+      if (out.length === LENGTH) break;
+    }
+    return PREFIX + out;
+  }
+
+  // keypal's hashKey with no salt: hex SHA-256 of the key.
+  async function sha256(text: string): Promise<string> {
+    const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+    return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+  }
+
+  const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+  function reveal(el: HTMLElement, text: string) {
+    if (reduceMotion) {
+      el.textContent = text;
+      return;
+    }
+    const start = performance.now();
+    const step = (now: number) => {
+      const shown = Math.min(text.length, Math.floor(((now - start) / 420) * text.length));
+      let scrambled = "";
+      for (let i = shown; i < text.length; i++) scrambled += ALPHABET[(Math.random() * 62) | 0];
+      el.textContent = text.slice(0, shown) + scrambled.slice(0, Math.max(0, text.length - shown));
+      if (shown < text.length) requestAnimationFrame(step);
     };
-    tabs.forEach((tab, index) => {
-      tab.tabIndex = index === 0 ? 0 : -1;
-      tab.addEventListener("click", () => select(tab));
-      tab.addEventListener("keydown", (event) => {
-        const step = event.key === "ArrowRight" ? 1 : event.key === "ArrowLeft" ? -1 : 0;
-        if (!step) return;
-        const next = tabs[(index + step + tabs.length) % tabs.length];
-        if (next) {
-          select(next);
-          next.focus();
-        }
-      });
+    requestAnimationFrame(step);
+  }
+
+  for (const root of document.querySelectorAll<HTMLElement>("[data-specimen]")) {
+    const keyEl = root.querySelector<HTMLElement>("[data-specimen-key]");
+    const hashEl = root.querySelector<HTMLElement>("[data-specimen-hash]");
+    const statusEl = root.querySelector<HTMLElement>("[data-specimen-status]");
+    const out = root.querySelector<HTMLElement>("[data-specimen-out]");
+    const verifyBtn = root.querySelector<HTMLButtonElement>("[data-specimen-verify]");
+    const revokeBtn = root.querySelector<HTMLButtonElement>("[data-specimen-revoke]");
+    const newBtn = root.querySelector<HTMLButtonElement>("[data-specimen-new]");
+    if (!(keyEl && hashEl && statusEl && out && verifyBtn && revokeBtn && newBtn)) continue;
+
+    let revoked = false;
+    let id = "";
+
+    const setStatus = (value: "active" | "revoked") => {
+      statusEl.dataset.status = value;
+      statusEl.textContent = value;
+      revokeBtn.disabled = value === "revoked";
+    };
+
+    const issue = async () => {
+      const key = generateKey();
+      const hash = await sha256(key);
+      id = `key_${hash.slice(0, 6)}`;
+      revoked = false;
+      setStatus("active");
+      reveal(keyEl, key);
+      reveal(hashEl, hash);
+      out.innerHTML = `<span class="text-muted-foreground">// keys.create({ ownerId: "org_42", scopes: ["read", "write"] })\n// saved ${id} with keyHash ${hash.slice(0, 12)}…</span>`;
+    };
+
+    verifyBtn.addEventListener("click", () => {
+      const result = revoked
+        ? `{ valid: false, errorCode: "REVOKED" }`
+        : `{ valid: true, record: { id: "${id}", ownerId: "org_42", scopes: ["read", "write"] } }`;
+      out.textContent = `> await keys.verify(headers)\n${result}`;
     });
+
+    revokeBtn.addEventListener("click", () => {
+      revoked = true;
+      setStatus("revoked");
+      out.textContent = `> await keys.revoke("${id}")\n// revokedAt set. Every server rejects this key from now on.`;
+    });
+
+    newBtn.addEventListener("click", issue);
+    issue();
   }
 
   for (const button of document.querySelectorAll<HTMLButtonElement>("[data-copy]")) {
     button.addEventListener("click", async () => {
+      const label = button.querySelector("[data-copy-label]");
       try {
         await navigator.clipboard.writeText(button.dataset.copy ?? "");
         button.dataset.copied = "";
-        setTimeout(() => delete button.dataset.copied, 1600);
+        if (label) label.textContent = "copied";
+        setTimeout(() => {
+          delete button.dataset.copied;
+          if (label) label.textContent = "copy";
+        }, 1600);
       } catch {
-        button.title = "Copy failed";
+        if (label) label.textContent = "copy failed";
       }
     });
   }

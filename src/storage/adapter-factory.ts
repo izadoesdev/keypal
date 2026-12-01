@@ -74,32 +74,28 @@ type AdapterFactoryOptions = {
 	adapter: (context: AdapterContext) => Storage;
 };
 
-const MUTABLE_FIELDS = [
-	"ownerId",
-	"name",
-	"description",
-	"scopes",
-	"resources",
-	"rateLimit",
-	"expiresAt",
-	"revokedAt",
-	"lastUsedAt",
-	"createdAt",
-	"tags",
-	"allowedIps",
-	"allowedOrigins",
-	"enabled",
-	"rotatedTo",
-] as const;
+// Typed against ApiKeyMutableFields, so a new record field fails the build
+// until storage knows about it.
+const MUTABLE_FIELD_SET: Record<keyof ApiKeyMutableFields, true> = {
+	ownerId: true,
+	name: true,
+	description: true,
+	scopes: true,
+	resources: true,
+	expiresAt: true,
+	revokedAt: true,
+	lastUsedAt: true,
+	createdAt: true,
+	tags: true,
+	enabled: true,
+	rotatedTo: true,
+};
+// Object.keys widens to string[]; the keys come from the typed set above.
+const MUTABLE_FIELDS = Object.keys(
+	MUTABLE_FIELD_SET
+) as (keyof ApiKeyMutableFields)[];
 
-const JSON_FIELDS = new Set<string>([
-	"scopes",
-	"resources",
-	"tags",
-	"allowedIps",
-	"allowedOrigins",
-	"rateLimit",
-]);
+const JSON_FIELDS = new Set<string>(["scopes", "resources", "tags"]);
 
 /**
  * Builds a Storage from a database-specific adapter, giving it the shared

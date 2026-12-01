@@ -3,6 +3,7 @@ import type { ApiKeyRecord } from "../types/api-key-types";
 import type { Storage } from "../types/storage-types";
 import {
 	type AdapterContext,
+	AdapterStore,
 	createAdapterFactory,
 	type SchemaConfig,
 } from "./adapter-factory";
@@ -79,6 +80,7 @@ describe("createAdapterFactory", () => {
 			scopes: '["read"]',
 			enabled: true,
 		});
+		expect(Object.keys(rows[0] ?? {})).not.toContain("rateLimit");
 		// Null columns are left off the record, as before.
 		expect(await store.findById(record.id)).toEqual({
 			...record,
@@ -109,6 +111,8 @@ describe("createAdapterFactory", () => {
 		await store.save(record);
 		const { findById } = store;
 		expect(await findById(record.id)).toMatchObject({ id: record.id });
+		const { findById: fromClass } = new AdapterStore(store);
+		expect(await fromClass(record.id)).toMatchObject({ id: record.id });
 	});
 
 	it("logs ids instead of full records when debugLogs is on", async () => {

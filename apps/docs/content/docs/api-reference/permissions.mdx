@@ -55,7 +55,8 @@ const keys = createKeys({
   impliedScopes: { 'manage:websites': ['delete:visitor_data'] },
 })
 
-keys.hasScope({ ...record, scopes: ['manage:websites'] }, 'delete:visitor_data') // true
+const { record } = await keys.create({ ownerId: 'org_1', scopes: ['manage:websites'] })
+keys.hasScope(record, 'delete:visitor_data') // true
 ```
 
 The standalone `hasScope`, `hasAnyScope` and `hasAllScopes` take the same map as `options.impliedScopes`.

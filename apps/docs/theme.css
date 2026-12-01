@@ -1,34 +1,35 @@
-/* keypal design tokens: neutral graphite surfaces, hairline borders, and amber
-   (the accent in blume.config.ts) used sparingly. */
+/* keypal design tokens. Warm paper and ink, hairline rules, and brass (the
+   accent in blume.config.ts) as the only color. Serif display type is for
+   page titles; section headings stay in the sans so long pages scan. */
 :root {
-	--blume-border: oklch(0.91 0.003 260);
-	--blume-muted: oklch(0.965 0.002 260);
-	--blume-code-background: oklch(0.98 0.002 260);
+	--blume-background: oklch(0.99 0.004 85);
+	--blume-foreground: oklch(0.2 0.01 70);
+	--blume-muted: oklch(0.965 0.006 85);
+	--blume-muted-foreground: oklch(0.5 0.012 70);
+	--blume-border: oklch(0.91 0.008 85);
+	--blume-code-background: oklch(0.975 0.005 85);
 	--blume-content-width: 44rem;
-	--kp-surface: oklch(0.985 0.002 260);
-	--kp-inset: oklch(0.955 0.003 260);
-	--kp-amber: oklch(0.62 0.14 65);
+	--kp-brass: oklch(0.5 0.1 70);
 }
 
 :root[data-theme="dark"] {
-	--blume-background: oklch(0.185 0.004 260);
-	--blume-foreground: oklch(0.97 0 0);
-	--blume-muted: oklch(0.23 0.004 260);
-	--blume-muted-foreground: oklch(0.7 0.006 260);
-	--blume-border: oklch(0.29 0.005 260);
-	--blume-code-background: oklch(0.21 0.004 260);
-	--kp-surface: oklch(0.215 0.004 260);
-	--kp-inset: oklch(0.25 0.005 260);
-	--kp-amber: oklch(0.8 0.14 75);
+	--blume-background: oklch(0.155 0.006 70);
+	--blume-foreground: oklch(0.95 0.008 85);
+	--blume-muted: oklch(0.205 0.007 70);
+	--blume-muted-foreground: oklch(0.7 0.012 80);
+	--blume-border: oklch(0.27 0.008 70);
+	--blume-code-background: oklch(0.185 0.006 70);
+	--kp-brass: oklch(0.8 0.11 80);
 }
 
-/* Bold sans headings with tight, but not cramped, tracking. */
-main h1 {
-	font-weight: 600;
-	letter-spacing: -0.03em;
-}
-
-.prose :where(h2, h3) {
-	font-weight: 600;
+/* Docs: serif page titles, sans section headings. */
+.prose :where(h2, h3, h4) {
+	font-family: var(--blume-font-body);
 	letter-spacing: -0.02em;
+	font-weight: 600;
+}
+
+main h1 {
+	font-weight: 400;
+	letter-spacing: -0.01em;
 }

@@ -1,19 +1,80 @@
 ---
+import CodeBlock from "blume/components/content/CodeBlock.astro";
 import PageLayout from "blume/components/layout/PageLayout.astro";
 import data from "blume:data";
 
 const { config } = data;
-const pageTitle = "keypal: API keys for your TypeScript app";
+const pageTitle = "keypal — API keys for TypeScript";
 const repo = "https://github.com/izadoesdev/keypal";
+
+const routeCode = `import { keys } from "./keys";
+
+export async function GET(req: Request) {
+  const { record, errorCode } = await keys.verify(req.headers);
+  if (!record) return Response.json({ errorCode }, { status: 401 });
+
+  if (!keys.hasScope(record, "projects:read")) {
+    return new Response("Forbidden", { status: 403 });
+  }
+  return Response.json(await listProjects(record.ownerId));
+}`;
+
+const notes = [
+  {
+    term: "Finds the key",
+    body: "in Authorization: Bearer or x-api-key, and prefers the header that carries your prefix.",
+  },
+  {
+    term: "Turns away junk early.",
+    body: "A key with the wrong prefix or length gets INVALID_FORMAT before it reaches storage.",
+  },
+  {
+    term: "Says why it failed:",
+    body: "MISSING_KEY, INVALID_KEY, REVOKED, EXPIRED or DISABLED, so your error can be specific.",
+  },
+  {
+    term: "Notes when it was used,",
+    body: "writing lastUsedAt at most once a minute per key, so busy keys don't cost a write per request.",
+  },
+];
+
+const principles = [
+  {
+    title: "The secret is shown once.",
+    body: "keypal stores a SHA-256 or SHA-512 hash of each key, salted if you choose. A copy of your database is not a copy of your keys.",
+  },
+  {
+    title: "Revoking takes effect at once.",
+    body: "verify reads the stored record on every call, so a key revoked on one server stops working on all of them.",
+  },
+  {
+    title: "Scopes say what a key may do.",
+    body: "Grant scopes everywhere or for one resource, and let a broad scope imply the narrow ones it replaced.",
+  },
+  {
+    title: "A usage write can't undo a revoke.",
+    body: "Every adapter writes only the fields it changes, so two writes landing together never overwrite each other.",
+  },
+  {
+    title: "Your own table works too.",
+    body: "Already storing keys? Give keypal a findByHash function and verify returns your rows, with your types.",
+  },
+  {
+    title: "An audit trail, when you want one.",
+    body: "Turn on audit logs to record who created, rotated, disabled or revoked each key, and query them later.",
+  },
+];
 
 const adapters = [
   { name: "Redis", import: "keypal/redis", install: "ioredis", fits: "Redis, single node or Sentinel", href: "/docs/storage/redis" },
   { name: "Drizzle", import: "keypal/drizzle", install: "drizzle-orm", fits: "PostgreSQL, MySQL, MariaDB, SQLite", href: "/docs/storage/drizzle" },
   { name: "Kysely", import: "keypal/kysely", install: "kysely", fits: "PostgreSQL, MySQL, MariaDB, SQLite", href: "/docs/storage/kysely" },
   { name: "Prisma", import: "keypal/prisma", install: "@prisma/client", fits: "PostgreSQL", href: "/docs/storage/prisma" },
-  { name: "Your own table", import: "storage: { findByHash }", install: "nothing", fits: "Keys you already store", href: "/docs/storage/custom-storage" },
   { name: "Memory", import: "keypal/memory", install: "nothing", fits: "Tests and local development", href: "/docs/storage/memory" },
+  { name: "Your table", import: "{ findByHash }", install: "nothing", fits: "Any table you already have", href: "/docs/storage/custom-storage" },
 ];
+
+const numerals = ["i", "ii", "iii", "iv", "v", "vi"];
 ---
 
 <PageLayout
@@ -33,186 +94,136 @@ const adapters = [
   <div class="kp">
     <!-- Hero -->
     <section class="kp-hero">
-      <div class="kp-glow" aria-hidden="true"></div>
-      <div class="kp-wrap pt-16 sm:pt-24">
-        <a class="kp-badge" href={repo} rel="noopener noreferrer" target="_blank">
-          <svg aria-hidden="true" height="14" viewBox="0 0 24 24" width="14"><path fill="currentColor" d="M12 .5a12 12 0 0 0-3.8 23.4c.6.1.8-.3.8-.6v-2c-3.3.7-4-1.6-4-1.6-.6-1.4-1.4-1.8-1.4-1.8-1.1-.8.1-.7.1-.7 1.2.1 1.9 1.2 1.9 1.2 1.1 1.9 2.9 1.3 3.6 1 .1-.8.4-1.3.8-1.6-2.7-.3-5.5-1.3-5.5-6a4.7 4.7 0 0 1 1.3-3.2c-.2-.3-.6-1.5.1-3.2 0 0 1-.3 3.3 1.2a11.4 11.4 0 0 1 6 0c2.3-1.5 3.3-1.2 3.3-1.2.7 1.7.2 2.9.1 3.2a4.7 4.7 0 0 1 1.3 3.2c0 4.7-2.8 5.7-5.5 6 .4.4.8 1.1.8 2.2v3.3c0 .3.2.7.8.6A12 12 0 0 0 12 .5Z"></path></svg>
-          <span>Open source</span>
-          <span class="kp-badge-sep" aria-hidden="true"></span>
-          <span class="text-muted-foreground">MIT</span>
-        </a>
-        <h1 class="kp-h1 mt-6">
-          API keys for your TypeScript app,<br class="hidden sm:block" />
-          <span class="text-muted-foreground">without writing the auth yourself.</span>
-        </h1>
-        <p class="mt-6 max-w-[40rem] text-[1.125rem] text-muted-foreground leading-relaxed">
-          Create keys, check them on every request, limit what each one can do, and revoke them in
-          one call. keypal stores only hashes, in Redis, Postgres, MySQL or SQLite.
-        </p>
-        <div class="mt-8 flex flex-wrap gap-3">
-          <a class="kp-btn kp-btn-primary" href="/docs/getting-started/quick-start">Get started</a>
-          <button class="kp-btn kp-btn-secondary font-mono" data-copy="npm install keypal" type="button">
-            <span class="text-muted-foreground">$</span> npm install keypal
-            <svg aria-hidden="true" class="kp-copy-icon" fill="none" height="14" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" viewBox="0 0 24 24" width="14"><rect height="13" rx="2" width="13" x="9" y="9"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
-            <svg aria-hidden="true" class="kp-check-icon" fill="none" height="14" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" viewBox="0 0 24 24" width="14"><path d="M20 6 9 17l-5-5"></path></svg>
-          </button>
+      <div class="kp-wrap grid gap-14 pt-16 pb-20 sm:pt-24 lg:grid-cols-[minmax(0,1.05fr)_minmax(0,1fr)] lg:items-center lg:gap-16 lg:pb-28">
+        <div class="kp-rise">
+          <p class="kp-label">API key management for TypeScript</p>
+          <h1 class="kp-display mt-6 text-[3.4rem] sm:text-[4.6rem] lg:text-[5.2rem]">
+            Hand out API keys.<br />
+            <span class="kp-brass">Take them back.</span>
+          </h1>
+          <p class="mt-7 max-w-[30rem] text-[1.075rem] text-muted-foreground leading-[1.65]">
+            keypal issues API keys, checks them on every request, and revokes them everywhere at
+            once. It keeps only a hash, in Redis or the database you already run.
+          </p>
+          <div class="mt-9 flex flex-wrap items-center gap-x-6 gap-y-4">
+            <a class="kp-btn" href="/docs/getting-started/quick-start">
+              Read the quick start
+              <span aria-hidden="true">→</span>
+            </a>
+            <button class="kp-install group" data-copy="npm install keypal" type="button" aria-label="Copy install command">
+              <span class="text-muted-foreground">$</span>
+              npm install keypal
+              <span class="kp-install-hint" data-copy-label>copy</span>
+            </button>
+          </div>
         </div>
-        <p class="mt-6 text-muted-foreground text-sm">
-          One dependency. Runs on Node.js, Bun and Deno. Typed end to end.
-        </p>
-      </div>
 
-      <!-- Product shot: the API keys page your customers get, wired to keypal -->
-      <div class="kp-wrap mt-14 sm:mt-20">
-        <div class="kp-shot" data-demo>
-          <div class="kp-shot-main">
-            <div class="flex flex-wrap items-start justify-between gap-4">
+        <!-- Live specimen -->
+        <div class="kp-rise kp-rise-2">
+          <div class="kp-specimen" data-specimen>
+            <div class="flex items-center justify-between gap-4 border-border border-b px-5 py-3.5">
+              <p class="kp-label">A real key, made in your browser</p>
+              <span class="kp-pill" data-status="active" data-specimen-status>active</span>
+            </div>
+            <dl class="kp-fields">
               <div>
-                <p class="font-semibold text-foreground text-lg">API keys</p>
-                <p class="mt-1 text-muted-foreground text-sm">Keys your customers use to call your API.</p>
+                <dt>Key <span class="text-muted-foreground/70">· shown once</span></dt>
+                <dd class="kp-mono text-foreground" data-specimen-key>kp_live_••••••••••••••••••••••••••••••••</dd>
               </div>
-              <button class="kp-btn kp-btn-primary kp-btn-sm" data-create type="button">
-                <svg aria-hidden="true" fill="none" height="14" stroke="currentColor" stroke-linecap="round" stroke-width="2.5" viewBox="0 0 24 24" width="14"><path d="M12 5v14M5 12h14"></path></svg>
-                Create key
-              </button>
-            </div>
-
-            <div class="kp-reveal" data-reveal hidden>
-              <p class="font-medium text-foreground text-sm">Copy this key now. You won't see it again.</p>
-              <div class="mt-2 flex items-center gap-2">
-                <code class="kp-reveal-key" data-reveal-key></code>
-                <button class="kp-icon-btn" data-reveal-copy type="button" aria-label="Copy key">
-                  <svg aria-hidden="true" class="kp-copy-icon" fill="none" height="14" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" viewBox="0 0 24 24" width="14"><rect height="13" rx="2" width="13" x="9" y="9"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
-                  <svg aria-hidden="true" class="kp-check-icon" fill="none" height="14" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" viewBox="0 0 24 24" width="14"><path d="M20 6 9 17l-5-5"></path></svg>
-                </button>
+              <div>
+                <dt>Stored <span class="text-muted-foreground/70">· sha256</span></dt>
+                <dd class="kp-mono text-muted-foreground" data-specimen-hash>computing…</dd>
               </div>
+              <div>
+                <dt>Scopes</dt>
+                <dd class="flex gap-1.5"><span class="kp-tag">read</span><span class="kp-tag">write</span></dd>
+              </div>
+            </dl>
+            <div class="flex flex-wrap gap-2 border-border border-t px-5 py-4">
+              <button class="kp-action kp-action-primary" data-specimen-verify type="button">Verify a request</button>
+              <button class="kp-action" data-specimen-revoke type="button">Revoke</button>
+              <button class="kp-action ml-auto" data-specimen-new type="button">New key</button>
             </div>
-
-            <div class="kp-table-wrap">
-              <table class="kp-keys">
-                <thead>
-                  <tr><th>Name</th><th class="hidden sm:table-cell">Key</th><th class="hidden md:table-cell">Scopes</th><th class="hidden sm:table-cell">Last used</th><th>Status</th><th><span class="sr-only">Actions</span></th></tr>
-                </thead>
-                <tbody data-rows></tbody>
-              </table>
-            </div>
+            <pre class="kp-console" aria-live="polite" data-specimen-out><span class="text-muted-foreground">// Press "Verify a request".</span></pre>
           </div>
-          <div class="kp-shot-side">
-            <p class="kp-eyebrow">What keypal ran</p>
-            <pre class="kp-log" aria-live="polite" data-log></pre>
-          </div>
+          <p class="mt-3 text-muted-foreground text-xs">
+            The hash is the same one keypal stores for this key with no salt.
+          </p>
         </div>
+      </div>
+      <svg class="kp-bitting" aria-hidden="true" preserveAspectRatio="none" viewBox="0 0 1200 24">
+        <path d="M0 4 H300 L318 20 L336 8 L354 20 L372 12 L390 20 L408 6 L426 20 L444 14 L462 4 H1200"></path>
+      </svg>
+    </section>
+
+    <!-- Protect a route -->
+    <section class="kp-wrap grid gap-12 py-20 sm:py-28 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)] lg:gap-16">
+      <div>
+        <p class="kp-label">keys.verify</p>
+        <h2 class="kp-display mt-5 text-[2.6rem] sm:text-[3.2rem]">One call guards a route.</h2>
+        <dl class="mt-10 space-y-6">
+          {
+            notes.map((note) => (
+              <div class="text-[0.95rem] leading-relaxed">
+                <dt class="inline font-medium text-foreground">{note.term}</dt>{" "}
+                <dd class="inline text-muted-foreground">{note.body}</dd>
+              </div>
+            ))
+          }
+        </dl>
+        <a class="kp-link mt-10 inline-block" href="/docs/api-reference/verification">Everything verify checks →</a>
+      </div>
+      <div class="kp-code min-w-0 self-center">
+        <CodeBlock code={routeCode} lang="ts" title="app/api/projects/route.ts" />
       </div>
     </section>
 
-    <!-- Everything handled -->
-    <section class="kp-wrap kp-section">
-      <div class="kp-heading">
-        <span class="kp-mark" aria-hidden="true"><i></i><i></i><i></i></span>
-        <h2 class="kp-h2">The parts of API keys you'd otherwise write by hand.</h2>
-      </div>
-      <p class="kp-lede">
-        Hashing, header parsing, expiry, revocation, scopes and usage tracking. Each one is easy to
-        get almost right. keypal gets them right once, so you don't have to.
-      </p>
-
-      <div class="kp-grid mt-12">
-        <article class="kp-card">
-          <header>
-            <h3>Only hashes are stored</h3>
-            <p>A copy of your database is not a copy of your keys.</p>
-          </header>
-          <div class="kp-mini">
-            <div class="kp-mini-row"><span class="text-muted-foreground">You show</span><code>sk_live_9fK2…c07b</code></div>
-            <div class="kp-mini-row"><span class="text-muted-foreground">You store</span><code class="text-muted-foreground">a3f9e1d2…5b81</code></div>
-            <div class="kp-mini-foot">SHA-256 or SHA-512, with an optional salt</div>
-          </div>
-        </article>
-
-        <article class="kp-card">
-          <header>
-            <h3>One call per request</h3>
-            <p>Finds the key in the headers and tells you why it failed.</p>
-          </header>
-          <div class="kp-mini">
-            <div class="kp-mini-row"><code class="text-muted-foreground">Authorization: Bearer sk_live_…</code></div>
-            <div class="kp-mini-row"><code>keys.verify(req.headers)</code><span class="kp-ok">valid</span></div>
-            <div class="kp-mini-foot">REVOKED, EXPIRED, DISABLED and INVALID_KEY have their own codes</div>
-          </div>
-        </article>
-
-        <article class="kp-card">
-          <header>
-            <h3>Scopes per key and resource</h3>
-            <p>Give a key read access everywhere and write access to one project.</p>
-          </header>
-          <div class="kp-mini">
-            <div class="kp-mini-row"><code>read</code><span class="kp-ok">all projects</span></div>
-            <div class="kp-mini-row"><code>write</code><span class="kp-ok">project:42</span></div>
-            <div class="kp-mini-row"><code>write</code><span class="kp-no">project:7</span></div>
-          </div>
-        </article>
-
-        <article class="kp-card">
-          <header>
-            <h3>Revoked means revoked</h3>
-            <p>verify reads the stored key every time, so a revoke applies on every server at once.</p>
-          </header>
-          <div class="kp-mini">
-            <div class="kp-mini-row"><span>Production server</span><span class="kp-status" data-status="active">Active</span></div>
-            <div class="kp-mini-row"><span>Leaked in a gist</span><span class="kp-status" data-status="revoked">Revoked</span></div>
-            <div class="kp-mini-row"><span>Old staging</span><span class="kp-status" data-status="expired">Expired</span></div>
-          </div>
-        </article>
-
-        <article class="kp-card">
-          <header>
-            <h3>Know which keys are still used</h3>
-            <p>lastUsedAt is written at most once a minute, so busy keys don't cost a write per request.</p>
-          </header>
-          <div class="kp-mini">
-            <div class="kp-mini-row"><span>Production server</span><span class="text-muted-foreground">2 min ago</span></div>
-            <div class="kp-mini-row"><span>CI deploys</span><span class="text-muted-foreground">3 days ago</span></div>
-            <div class="kp-mini-row"><span>Zapier</span><span class="text-muted-foreground">never</span></div>
-          </div>
-        </article>
-
-        <article class="kp-card">
-          <header>
-            <h3>An audit log, if you want one</h3>
-            <p>Record who created, rotated or revoked each key, and query it later.</p>
-          </header>
-          <div class="kp-mini">
-            <div class="kp-mini-row"><span><b>ana@acme.dev</b> revoked a key</span><span class="text-muted-foreground">12:04</span></div>
-            <div class="kp-mini-row"><span><b>ci-bot</b> rotated a key</span><span class="text-muted-foreground">09:31</span></div>
-            <div class="kp-mini-row"><span><b>ana@acme.dev</b> created a key</span><span class="text-muted-foreground">Mon</span></div>
-          </div>
-        </article>
+    <!-- Principles -->
+    <section class="kp-band">
+      <div class="kp-wrap py-20 sm:py-28">
+        <div class="max-w-2xl">
+          <p class="kp-label">What you can count on</p>
+          <h2 class="kp-display mt-5 text-[2.6rem] sm:text-[3.2rem]">Small library. Firm guarantees.</h2>
+        </div>
+        <ol class="mt-14 grid gap-x-14 gap-y-12 sm:grid-cols-2 lg:grid-cols-3">
+          {
+            principles.map((item, index) => (
+              <li class="kp-principle">
+                <span class="kp-numeral">{numerals[index]}</span>
+                <h3 class="mt-3 font-medium text-[1.05rem] text-foreground">{item.title}</h3>
+                <p class="mt-2 text-[0.95rem] text-muted-foreground leading-relaxed">{item.body}</p>
+              </li>
+            ))
+          }
+        </ol>
       </div>
     </section>
 
     <!-- Storage -->
-    <section class="kp-wrap kp-section">
-      <div class="kp-heading">
-        <span class="kp-mark" aria-hidden="true"><i></i><i></i><i></i></span>
-        <h2 class="kp-h2">Keys live in the database you already run.</h2>
+    <section class="kp-wrap py-20 sm:py-28">
+      <div class="flex flex-wrap items-end justify-between gap-6">
+        <div class="max-w-xl">
+          <p class="kp-label">Storage</p>
+          <h2 class="kp-display mt-5 text-[2.6rem] sm:text-[3.2rem]">Keep keys next to your data.</h2>
+          <p class="mt-5 text-muted-foreground leading-relaxed">
+            The core has no database dependencies. Import the adapter you need and install its
+            client; nothing else comes along.
+          </p>
+        </div>
+        <a class="kp-link" href="/docs/storage/overview">Choosing an adapter →</a>
       </div>
-      <p class="kp-lede">
-        The core has no database dependencies. Import one adapter and install its client. Already
-        have an API keys table? keypal can verify against it and hand back your own rows.
-      </p>
-      <div class="kp-storage mt-10">
-        <table>
+      <div class="mt-12 overflow-x-auto">
+        <table class="kp-table">
           <thead>
-            <tr><th>Storage</th><th>Import</th><th>Also install</th><th>Databases</th></tr>
+            <tr><th>Adapter</th><th>Import</th><th>Also install</th><th>Fits</th></tr>
           </thead>
           <tbody>
             {
               adapters.map((adapter) => (
                 <tr>
-                  <td><a href={adapter.href}>{adapter.name}</a></td>
-                  <td><code>{adapter.import}</code></td>
-                  <td><code class="text-muted-foreground">{adapter.install}</code></td>
+                  <td><a class="font-medium text-foreground hover:text-[var(--kp-brass)]" href={adapter.href}>{adapter.name}</a></td>
+                  <td class="kp-mono">{adapter.import}</td>
+                  <td class="kp-mono">{adapter.install}</td>
                   <td class="text-muted-foreground">{adapter.fits}</td>
                 </tr>
               ))
@@ -223,17 +234,17 @@ const adapters = [
     </section>
 
     <!-- Close -->
-    <section class="kp-wrap kp-section pb-24">
-      <div class="kp-close">
-        <div>
-          <h2 class="kp-h2">Free, open source, and yours to read.</h2>
-          <p class="mt-3 max-w-[34rem] text-muted-foreground leading-relaxed">
-            MIT licensed. The quick start takes you from install to a verified request in a few minutes.
-          </p>
-        </div>
-        <div class="flex flex-wrap gap-3">
-          <a class="kp-btn kp-btn-primary" href="/docs/getting-started/quick-start">Read the quick start</a>
-          <a class="kp-btn kp-btn-secondary" href={repo} rel="noopener noreferrer" target="_blank">View on GitHub</a>
+    <section class="kp-hero kp-close">
+      <svg class="kp-bitting kp-bitting-top" aria-hidden="true" preserveAspectRatio="none" viewBox="0 0 1200 24">
+        <path d="M0 20 H740 L758 4 L776 16 L794 4 L812 12 L830 4 L848 18 L866 4 L884 10 L902 20 H1200"></path>
+      </svg>
+      <div class="kp-wrap flex flex-col items-start gap-8 py-20 sm:py-28 lg:flex-row lg:items-end lg:justify-between">
+        <h2 class="kp-display text-[2.8rem] sm:text-[4rem]">
+          Add API keys<br /><span class="kp-brass">this afternoon.</span>
+        </h2>
+        <div class="flex flex-wrap items-center gap-x-6 gap-y-4">
+          <a class="kp-btn" href="/docs/getting-started/quick-start">Read the quick start <span aria-hidden="true">→</span></a>
+          <a class="kp-link" href={repo} rel="noopener noreferrer" target="_blank">Star on GitHub</a>
         </div>
       </div>
     </section>
@@ -241,7 +252,7 @@ const adapters = [
 
   <footer class="border-border border-t" slot="footer">
     <div class="kp-wrap flex flex-wrap items-center justify-between gap-4 py-8 text-muted-foreground text-sm">
-      <span>keypal · MIT</span>
+      <span>keypal is MIT licensed.</span>
       <nav aria-label="Footer" class="flex gap-6">
         <a class="hover:text-foreground" href="/docs">Docs</a>
         <a class="hover:text-foreground" href="/llms-full.txt">llms-full.txt</a>
@@ -256,640 +267,392 @@ const adapters = [
   .kp-wrap {
     margin-inline: auto;
     width: 100%;
-    max-width: 76rem;
+    max-width: 72rem;
     padding-inline: 1.25rem;
   }
   @media (min-width: 640px) {
     .kp-wrap {
-      padding-inline: 2rem;
+      padding-inline: 2.5rem;
     }
-  }
-  .kp h1,
-  .kp h2,
-  .kp h3 {
-    font-family: var(--blume-font-body);
-  }
-  .kp-h1 {
-    font-size: clamp(2.4rem, 5.4vw, 4.4rem);
-    font-weight: 600;
-    line-height: 1.04;
-    letter-spacing: -0.04em;
-    color: var(--blume-foreground);
-    max-width: 22ch;
-    text-wrap: balance;
-  }
-  @media (min-width: 640px) {
-    .kp-h1 {
-      max-width: none;
-    }
-  }
-  .kp-h2 {
-    font-size: clamp(1.75rem, 3.4vw, 2.6rem);
-    font-weight: 600;
-    line-height: 1.1;
-    letter-spacing: -0.035em;
-    color: var(--blume-foreground);
-    text-wrap: balance;
-  }
-  .kp-lede {
-    margin-top: 1rem;
-    max-width: 44rem;
-    font-size: 1.075rem;
-    line-height: 1.65;
-    color: var(--blume-muted-foreground);
-  }
-  .kp-eyebrow {
-    font-size: 0.75rem;
-    font-weight: 500;
-    color: var(--blume-muted-foreground);
-  }
-  .kp-section {
-    padding-top: 6rem;
-  }
-  @media (min-width: 640px) {
-    .kp-section {
-      padding-top: 8rem;
-    }
-  }
-  .kp-heading {
-    display: flex;
-    align-items: center;
-    gap: 0.9rem;
-  }
-  .kp-mark {
-    display: inline-flex;
-    flex-direction: column;
-    gap: 3px;
-    flex-shrink: 0;
-  }
-  .kp-mark i {
-    display: block;
-    height: 5px;
-    border-radius: 1px;
-    background: var(--kp-amber);
-  }
-  .kp-mark i:nth-child(1) {
-    width: 18px;
-  }
-  .kp-mark i:nth-child(2) {
-    width: 12px;
-    margin-left: 6px;
-    opacity: 0.7;
-  }
-  .kp-mark i:nth-child(3) {
-    width: 18px;
-    opacity: 0.45;
   }
 
-  /* Hero */
+  .kp-display {
+    font-family: var(--blume-font-display);
+    font-weight: 400;
+    letter-spacing: -0.015em;
+    line-height: 0.98;
+    color: var(--blume-foreground);
+    text-wrap: balance;
+  }
+  .kp-brass {
+    color: var(--kp-brass);
+  }
+  .kp-label {
+    font-family: var(--blume-font-mono);
+    font-size: 0.7rem;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    color: var(--blume-muted-foreground);
+  }
+  .kp-mono {
+    font-family: var(--blume-font-mono);
+    font-size: 0.8rem;
+  }
+
+  /* Hero atmosphere: a soft brass glow and paper grain. */
   .kp-hero {
     position: relative;
     isolation: isolate;
     overflow: hidden;
   }
-  .kp-glow {
+  .kp-hero::before {
+    content: "";
     position: absolute;
+    inset: -20% -10% auto auto;
+    width: 60rem;
+    height: 40rem;
     z-index: -1;
-    top: -14rem;
-    right: -18rem;
-    width: 58rem;
-    height: 44rem;
-    background: conic-gradient(from 210deg at 50% 50%, transparent 0deg, color-mix(in oklch, var(--kp-amber) 35%, transparent) 70deg, color-mix(in oklch, oklch(0.6 0.15 300) 30%, transparent) 150deg, transparent 220deg);
-    filter: blur(80px);
-    opacity: 0.55;
+    background: radial-gradient(closest-side, color-mix(in oklch, var(--kp-brass) 16%, transparent), transparent);
+    filter: blur(10px);
+  }
+  .kp-hero::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    opacity: 0.05;
     pointer-events: none;
+    background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='160' height='160'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2' stitchTiles='stitch'/></filter><rect width='100%' height='100%' filter='url(%23n)'/></svg>");
   }
-  .kp-badge {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.55rem;
-    padding: 0.35rem 0.75rem;
-    border: 1px solid var(--blume-border);
-    border-radius: 8px;
-    background: var(--kp-surface);
-    font-size: 0.8rem;
-    font-weight: 500;
-    color: var(--blume-foreground);
-    transition: border-color 150ms;
+  .kp-close::before {
+    inset: auto auto -30% -10%;
   }
-  .kp-badge:hover {
-    border-color: color-mix(in oklch, var(--blume-foreground) 30%, transparent);
+
+  .kp-bitting {
+    display: block;
+    width: 100%;
+    height: 24px;
+    fill: none;
+    stroke: var(--blume-border);
+    stroke-width: 1;
+    vector-effect: non-scaling-stroke;
   }
-  .kp-badge-sep {
-    width: 1px;
-    height: 0.8rem;
-    background: var(--blume-border);
-  }
+
   .kp-btn {
     display: inline-flex;
     align-items: center;
-    gap: 0.55rem;
+    gap: 0.6rem;
     height: 2.75rem;
-    padding-inline: 1.15rem;
-    border-radius: 8px;
-    font-size: 0.925rem;
-    font-weight: 500;
-    transition: background-color 150ms, opacity 150ms, border-color 150ms;
-  }
-  .kp-btn-sm {
-    height: 2.25rem;
-    padding-inline: 0.85rem;
-    font-size: 0.85rem;
-  }
-  .kp-btn-primary {
+    padding-inline: 1.35rem;
+    border-radius: 999px;
     background: var(--blume-foreground);
     color: var(--blume-background);
+    font-weight: 500;
+    font-size: 0.925rem;
+    transition: transform 160ms ease, opacity 160ms ease;
   }
-  .kp-btn-primary:hover {
+  .kp-btn:hover {
     opacity: 0.88;
   }
-  .kp-btn-secondary {
-    background: var(--kp-surface);
-    border: 1px solid var(--blume-border);
+  .kp-btn:active {
+    transform: translateY(1px);
+  }
+  .kp-link {
+    color: var(--blume-foreground);
+    font-size: 0.925rem;
+    text-decoration: underline;
+    text-decoration-color: color-mix(in oklch, var(--kp-brass) 60%, transparent);
+    text-underline-offset: 0.3em;
+    transition: text-decoration-color 160ms;
+  }
+  .kp-link:hover {
+    text-decoration-color: var(--kp-brass);
+  }
+  .kp-install {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.65rem;
+    font-family: var(--blume-font-mono);
+    font-size: 0.85rem;
     color: var(--blume-foreground);
   }
-  .kp-btn-secondary:hover {
-    background: var(--kp-inset);
+  .kp-install-hint {
+    font-size: 0.7rem;
+    color: var(--blume-muted-foreground);
+    border: 1px solid var(--blume-border);
+    border-radius: 999px;
+    padding: 0.1rem 0.5rem;
+    transition: color 160ms, border-color 160ms;
   }
-  .kp-btn .kp-check-icon,
-  .kp-icon-btn .kp-check-icon,
-  [data-copied] .kp-copy-icon {
-    display: none;
-  }
-  [data-copied] .kp-check-icon {
-    display: block !important;
-    color: var(--kp-amber);
+  .kp-install:hover .kp-install-hint,
+  .kp-install[data-copied] .kp-install-hint {
+    color: var(--kp-brass);
+    border-color: color-mix(in oklch, var(--kp-brass) 50%, transparent);
   }
 
-  /* Product shot */
-  .kp-shot {
-    display: grid;
+  /* Specimen card */
+  .kp-specimen {
     border: 1px solid var(--blume-border);
     border-radius: 14px;
-    background: var(--kp-surface);
+    background: color-mix(in oklch, var(--blume-background) 88%, transparent);
+    backdrop-filter: blur(8px);
+    box-shadow:
+      0 1px 0 color-mix(in oklch, var(--blume-foreground) 4%, transparent),
+      0 30px 70px -40px color-mix(in oklch, var(--kp-brass) 45%, transparent);
     overflow: hidden;
-    box-shadow: 0 40px 80px -40px rgb(0 0 0 / 0.45);
   }
-  @media (min-width: 1024px) {
-    .kp-shot {
-      grid-template-columns: minmax(0, 1fr) 21rem;
-    }
+  .kp-fields {
+    display: grid;
+    gap: 1.1rem;
+    padding: 1.25rem;
   }
-  .kp-shot-main {
-    padding: 1.5rem;
-    min-width: 0;
+  .kp-fields dt {
+    font-size: 0.75rem;
+    color: var(--blume-muted-foreground);
+    margin-bottom: 0.35rem;
   }
-  @media (min-width: 640px) {
-    .kp-shot-main {
-      padding: 2rem;
-    }
+  .kp-fields dd {
+    overflow-wrap: anywhere;
+    line-height: 1.5;
   }
-  .kp-shot-side {
-    border-top: 1px solid var(--blume-border);
-    background: var(--blume-background);
-    padding: 1.25rem 1.5rem;
-    min-width: 0;
-  }
-  @media (min-width: 1024px) {
-    .kp-log {
-      min-height: 13rem;
-    }
-    .kp-shot-side {
-      border-top: 0;
-      border-left: 1px solid var(--blume-border);
-    }
-  }
-  .kp-log {
-    margin: 0.75rem 0 0;
-    min-height: 7rem;
+  .kp-tag {
     font-family: var(--blume-font-mono);
     font-size: 0.75rem;
-    line-height: 1.65;
+    border: 1px solid var(--blume-border);
+    background: var(--blume-muted);
+    border-radius: 6px;
+    padding: 0.1rem 0.45rem;
+  }
+  .kp-pill {
+    font-family: var(--blume-font-mono);
+    font-size: 0.7rem;
+    border-radius: 999px;
+    padding: 0.15rem 0.6rem;
+    border: 1px solid currentColor;
+    transition: color 200ms, background-color 200ms;
+  }
+  .kp-pill[data-status="active"] {
+    color: oklch(0.62 0.12 155);
+    background: oklch(0.62 0.12 155 / 0.1);
+  }
+  .kp-pill[data-status="revoked"] {
+    color: oklch(0.62 0.18 28);
+    background: oklch(0.62 0.18 28 / 0.1);
+  }
+  .kp-action {
+    font-size: 0.8rem;
+    font-weight: 500;
+    height: 2rem;
+    padding-inline: 0.85rem;
+    border-radius: 999px;
+    border: 1px solid var(--blume-border);
+    color: var(--blume-foreground);
+    transition: background-color 160ms, opacity 160ms;
+  }
+  .kp-action:hover:not(:disabled) {
+    background: var(--blume-muted);
+  }
+  .kp-action:disabled {
+    opacity: 0.4;
+    cursor: not-allowed;
+  }
+  .kp-action-primary {
+    background: var(--blume-foreground);
+    color: var(--blume-background);
+    border-color: transparent;
+  }
+  .kp-action-primary:hover:not(:disabled) {
+    background: var(--blume-foreground);
+    opacity: 0.88;
+  }
+  .kp-console {
+    margin: 0;
+    min-height: 6.4rem;
+    padding: 1rem 1.25rem;
+    border-top: 1px solid var(--blume-border);
+    background: var(--blume-code-background);
+    font-family: var(--blume-font-mono);
+    font-size: 0.75rem;
+    line-height: 1.6;
     white-space: pre-wrap;
     overflow-wrap: anywhere;
     color: var(--blume-foreground);
   }
-  .kp-log :global(.c) {
-    color: var(--blume-muted-foreground);
-  }
-  .kp-log :global(.ok) {
-    color: oklch(0.7 0.14 155);
-  }
-  .kp-log :global(.bad) {
-    color: oklch(0.68 0.17 28);
-  }
-  .kp-reveal {
-    margin-top: 1.25rem;
-    padding: 0.9rem 1rem;
-    border: 1px solid color-mix(in oklch, var(--kp-amber) 45%, transparent);
-    background: color-mix(in oklch, var(--kp-amber) 8%, transparent);
-    border-radius: 10px;
-  }
-  .kp-reveal-key {
-    min-width: 0;
-    overflow-wrap: anywhere;
-    font-family: var(--blume-font-mono);
-    font-size: 0.85rem;
-    color: var(--blume-foreground);
-  }
-  .kp-icon-btn {
-    flex-shrink: 0;
-    padding: 0.35rem;
-    border-radius: 6px;
-    color: var(--blume-muted-foreground);
-  }
-  .kp-icon-btn:hover {
-    background: var(--kp-inset);
-    color: var(--blume-foreground);
-  }
-  .kp-table-wrap {
-    margin-top: 1.25rem;
-    border: 1px solid var(--blume-border);
-    border-radius: 10px;
-    overflow-x: auto;
-  }
-  .kp-keys {
-    width: 100%;
-    border-collapse: collapse;
-    font-size: 0.85rem;
-  }
-  .kp-keys th {
-    text-align: left;
-    font-weight: 500;
-    font-size: 0.75rem;
-    color: var(--blume-muted-foreground);
-    padding: 0.65rem 0.9rem;
-    background: var(--kp-inset);
-    border-bottom: 1px solid var(--blume-border);
-  }
-  .kp-keys :global(td) {
-    padding: 0.8rem 0.9rem;
-    border-bottom: 1px solid var(--blume-border);
-    color: var(--blume-foreground);
-    white-space: nowrap;
-  }
-  .kp-keys :global(tr:last-child td) {
-    border-bottom: 0;
-  }
-  .kp-keys :global(tr.is-new td) {
-    animation: kp-flash 1.4s ease-out;
-  }
-  @keyframes kp-flash {
-    from {
-      background: color-mix(in oklch, var(--kp-amber) 14%, transparent);
-    }
-  }
-  .kp-keys :global(code) {
-    font-family: var(--blume-font-mono);
-    font-size: 0.78rem;
-    color: var(--blume-muted-foreground);
-  }
-  .kp-keys :global(.kp-scope) {
-    display: inline-block;
-    margin-right: 0.3rem;
-    padding: 0.05rem 0.4rem;
-    border: 1px solid var(--blume-border);
-    border-radius: 5px;
-    font-family: var(--blume-font-mono);
-    font-size: 0.72rem;
-  }
-  .kp-keys :global(.kp-row-actions) {
-    display: flex;
-    justify-content: flex-end;
-    gap: 0.35rem;
-  }
-  @media (max-width: 639px) {
-    .kp-keys :global(.kp-row-actions) {
-      flex-direction: column;
-      align-items: stretch;
-    }
-    .kp-keys :global(td) {
-      white-space: normal;
-    }
-  }
-  .kp-keys :global(.kp-row-btn) {
-    height: 1.9rem;
-    padding-inline: 0.65rem;
-    border: 1px solid var(--blume-border);
-    border-radius: 6px;
-    font-size: 0.78rem;
-    font-weight: 500;
-    color: var(--blume-foreground);
-    background: var(--kp-surface);
-  }
-  .kp-keys :global(.kp-row-btn:hover:not(:disabled)) {
-    background: var(--kp-inset);
-  }
-  .kp-keys :global(.kp-row-btn:disabled) {
-    opacity: 0.35;
-    cursor: not-allowed;
-  }
-  .kp-keys :global(.kp-row-btn.danger) {
-    color: oklch(0.65 0.17 28);
+
+  .kp-code :global(pre) {
+    font-size: 13px;
+    line-height: 1.7;
   }
 
-  .kp-status,
-  .kp-keys :global(.kp-status) {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.4rem;
-    font-size: 0.78rem;
-    font-weight: 500;
-    color: var(--blume-foreground);
+  /* Principles band */
+  .kp-band {
+    border-block: 1px solid var(--blume-border);
+    background: var(--blume-muted);
   }
-  .kp-status::before,
-  .kp-keys :global(.kp-status::before) {
-    content: "";
-    width: 7px;
-    height: 7px;
-    border-radius: 50%;
-    background: var(--blume-muted-foreground);
+  /* Blume sets headings in the display face; small headings read better in the sans. */
+  .kp h3 {
+    font-family: var(--blume-font-body);
+    letter-spacing: -0.01em;
   }
-  .kp-status[data-status="active"]::before,
-  .kp-keys :global(.kp-status[data-status="active"]::before) {
-    background: oklch(0.7 0.15 155);
+  .kp-principle {
+    border-top: 1px solid var(--blume-border);
+    padding-top: 1.25rem;
   }
-  .kp-status[data-status="revoked"]::before,
-  .kp-keys :global(.kp-status[data-status="revoked"]::before) {
-    background: oklch(0.65 0.18 28);
-  }
-  .kp-status[data-status="expired"]::before,
-  .kp-keys :global(.kp-status[data-status="expired"]::before) {
-    background: oklch(0.75 0.14 75);
-  }
-
-  /* Feature grid */
-  .kp-grid {
-    display: grid;
-    gap: 1rem;
-  }
-  @media (min-width: 720px) {
-    .kp-grid {
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-    }
-  }
-  @media (min-width: 1100px) {
-    .kp-grid {
-      grid-template-columns: repeat(3, minmax(0, 1fr));
-    }
-  }
-  .kp-card {
-    display: flex;
-    flex-direction: column;
-    gap: 1.5rem;
-    padding: 1.5rem;
-    border: 1px solid var(--blume-border);
-    border-radius: 12px;
-    background: var(--kp-surface);
-  }
-  .kp-card h3 {
-    font-size: 1.05rem;
-    font-weight: 600;
-    letter-spacing: -0.02em;
-    color: var(--blume-foreground);
-  }
-  .kp-card header p {
-    margin-top: 0.4rem;
-    font-size: 0.9rem;
-    line-height: 1.55;
-    color: var(--blume-muted-foreground);
-  }
-  .kp-mini {
-    margin-top: auto;
-    display: grid;
-    gap: 0.4rem;
-  }
-  .kp-mini-row {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 0.75rem;
-    min-width: 0;
-    padding: 0.6rem 0.75rem;
-    border-radius: 8px;
-    background: var(--kp-inset);
-    font-size: 0.8rem;
-    color: var(--blume-foreground);
-  }
-  .kp-mini-row > span:first-child,
-  .kp-mini-row > code:first-child {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .kp-mini-row code {
-    font-family: var(--blume-font-mono);
-    font-size: 0.76rem;
-  }
-  .kp-mini-row b {
-    font-weight: 500;
-  }
-  .kp-mini-foot {
-    padding: 0.2rem 0.25rem 0;
-    font-size: 0.75rem;
-    color: var(--blume-muted-foreground);
-  }
-  .kp-ok,
-  .kp-no {
-    flex-shrink: 0;
-    font-family: var(--blume-font-mono);
-    font-size: 0.72rem;
-    padding: 0.1rem 0.45rem;
-    border-radius: 999px;
-  }
-  .kp-ok {
-    color: oklch(0.7 0.14 155);
-    background: oklch(0.7 0.14 155 / 0.12);
-  }
-  .kp-no {
-    color: oklch(0.68 0.17 28);
-    background: oklch(0.68 0.17 28 / 0.12);
-    text-decoration: line-through;
+  .kp-numeral {
+    font-family: var(--blume-font-display);
+    font-size: 1.6rem;
+    line-height: 1;
+    color: var(--kp-brass);
   }
 
   /* Storage table */
-  .kp-storage {
-    overflow-x: auto;
-    border: 1px solid var(--blume-border);
-    border-radius: 12px;
-    background: var(--kp-surface);
-  }
-  .kp-storage table {
+  .kp-table {
     width: 100%;
-    min-width: 42rem;
+    min-width: 40rem;
     border-collapse: collapse;
-    font-size: 0.9rem;
+    font-size: 0.925rem;
   }
-  .kp-storage th {
+  .kp-table th {
     text-align: left;
-    font-size: 0.75rem;
-    font-weight: 500;
-    color: var(--blume-muted-foreground);
-    padding: 0.85rem 1.25rem;
-    border-bottom: 1px solid var(--blume-border);
-  }
-  .kp-storage td {
-    padding: 0.95rem 1.25rem;
-    border-bottom: 1px solid var(--blume-border);
-    white-space: nowrap;
-    color: var(--blume-foreground);
-  }
-  .kp-storage tr:last-child td {
-    border-bottom: 0;
-  }
-  .kp-storage td a {
-    font-weight: 500;
-  }
-  .kp-storage td a:hover {
-    color: var(--kp-amber);
-  }
-  .kp-storage code {
     font-family: var(--blume-font-mono);
-    font-size: 0.8rem;
+    font-size: 0.7rem;
+    font-weight: 400;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    color: var(--blume-muted-foreground);
+    padding: 0 1rem 0.85rem 0;
+    border-bottom: 1px solid var(--blume-foreground);
+  }
+  .kp-table td {
+    padding: 1.05rem 1rem 1.05rem 0;
+    border-bottom: 1px solid var(--blume-border);
+    color: var(--blume-foreground);
+    white-space: nowrap;
+  }
+  .kp-table td.kp-mono {
+    color: var(--blume-muted-foreground);
   }
 
-  .kp-close {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: flex-end;
-    justify-content: space-between;
-    gap: 2rem;
-    padding: 2.5rem;
-    border: 1px solid var(--blume-border);
-    border-radius: 14px;
-    background: var(--kp-surface);
+  /* Load-in */
+  .kp-rise {
+    animation: kp-rise 700ms cubic-bezier(0.2, 0.7, 0.2, 1) both;
+  }
+  .kp-rise-2 {
+    animation-delay: 140ms;
+  }
+  @keyframes kp-rise {
+    from {
+      opacity: 0;
+      transform: translateY(12px);
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .kp-rise {
+      animation: none;
+    }
   }
 </style>
 
 <script>
-  type Status = "active" | "revoked" | "expired";
-  type DemoKey = { id: string; name: string; last4: string; scopes: string[]; lastUsed: string; status: Status };
-
   const ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
-  const KEY_LENGTH = 32;
-  const UNBIASED_LIMIT = 248; // largest multiple of 62 below 256
-  const PREFIX = "sk_live_";
+  const PREFIX = "kp_live_";
+  const LENGTH = 32;
 
-  // Same shape as keypal's generateKey: prefix plus 32 characters from A–Z, a–z, 0–9.
-  function generateSecret(): string {
+  // Same rule as keypal's generateKey: nanoid over A–Z, a–z, 0–9.
+  function generateKey(): string {
+    const bytes = crypto.getRandomValues(new Uint8Array(LENGTH * 2));
     let out = "";
-    while (out.length < KEY_LENGTH) {
-      for (const byte of crypto.getRandomValues(new Uint8Array(KEY_LENGTH))) {
-        if (byte < UNBIASED_LIMIT && out.length < KEY_LENGTH) out += ALPHABET[byte % ALPHABET.length];
-      }
+    for (const byte of bytes) {
+      if (byte < 248) out += ALPHABET[byte % ALPHABET.length];
+      if (out.length === LENGTH) break;
     }
     return PREFIX + out;
   }
 
-  const escapeHtml = (text: string) =>
-    text.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c] ?? c);
+  // keypal's hashKey with no salt: hex SHA-256 of the key.
+  async function sha256(text: string): Promise<string> {
+    const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+    return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+  }
 
-  for (const root of document.querySelectorAll<HTMLElement>("[data-demo]")) {
-    const rowsEl = root.querySelector<HTMLElement>("[data-rows]");
-    const logEl = root.querySelector<HTMLElement>("[data-log]");
-    const createBtn = root.querySelector<HTMLButtonElement>("[data-create]");
-    const reveal = root.querySelector<HTMLElement>("[data-reveal]");
-    const revealKey = root.querySelector<HTMLElement>("[data-reveal-key]");
-    const revealCopy = root.querySelector<HTMLButtonElement>("[data-reveal-copy]");
-    if (!(rowsEl && logEl && createBtn && reveal && revealKey && revealCopy)) continue;
+  const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
 
-    const keys: DemoKey[] = [
-      { id: "key_7qx2", name: "Production server", last4: "7Qx2", scopes: ["read", "write"], lastUsed: "2 min ago", status: "active" },
-      { id: "key_m3kd", name: "CI deploys", last4: "m3Kd", scopes: ["deploy"], lastUsed: "3 days ago", status: "active" },
-      { id: "key_tz81", name: "Old staging", last4: "Tz81", scopes: ["read"], lastUsed: "Oct 2", status: "expired" },
-    ];
-    let created = 0;
-    let newestId = "";
+  function reveal(el: HTMLElement, text: string) {
+    if (reduceMotion) {
+      el.textContent = text;
+      return;
+    }
+    const start = performance.now();
+    const step = (now: number) => {
+      const shown = Math.min(text.length, Math.floor(((now - start) / 420) * text.length));
+      let scrambled = "";
+      for (let i = shown; i < text.length; i++) scrambled += ALPHABET[(Math.random() * 62) | 0];
+      el.textContent = text.slice(0, shown) + scrambled.slice(0, Math.max(0, text.length - shown));
+      if (shown < text.length) requestAnimationFrame(step);
+    };
+    requestAnimationFrame(step);
+  }
 
-    const log = (html: string) => {
-      logEl.innerHTML = html;
+  for (const root of document.querySelectorAll<HTMLElement>("[data-specimen]")) {
+    const keyEl = root.querySelector<HTMLElement>("[data-specimen-key]");
+    const hashEl = root.querySelector<HTMLElement>("[data-specimen-hash]");
+    const statusEl = root.querySelector<HTMLElement>("[data-specimen-status]");
+    const out = root.querySelector<HTMLElement>("[data-specimen-out]");
+    const verifyBtn = root.querySelector<HTMLButtonElement>("[data-specimen-verify]");
+    const revokeBtn = root.querySelector<HTMLButtonElement>("[data-specimen-revoke]");
+    const newBtn = root.querySelector<HTMLButtonElement>("[data-specimen-new]");
+    if (!(keyEl && hashEl && statusEl && out && verifyBtn && revokeBtn && newBtn)) continue;
+
+    let revoked = false;
+    let id = "";
+
+    const setStatus = (value: "active" | "revoked") => {
+      statusEl.dataset.status = value;
+      statusEl.textContent = value;
+      revokeBtn.disabled = value === "revoked";
     };
 
-    const render = () => {
-      rowsEl.innerHTML = keys
-        .map(
-          (k) => `<tr data-id="${k.id}"${k.id === newestId ? ' class="is-new"' : ""}>
-            <td>${escapeHtml(k.name)}</td>
-            <td class="hidden sm:table-cell"><code>sk_live_…${k.last4}</code></td>
-            <td class="hidden md:table-cell">${k.scopes.map((s) => `<span class="kp-scope">${s}</span>`).join("")}</td>
-            <td class="hidden sm:table-cell text-muted-foreground">${k.lastUsed}</td>
-            <td><span class="kp-status" data-status="${k.status}">${k.status[0]?.toUpperCase()}${k.status.slice(1)}</span></td>
-            <td><div class="kp-row-actions">
-              <button class="kp-row-btn" data-act="test" type="button">Test</button>
-              <button class="kp-row-btn danger" data-act="revoke" type="button"${k.status === "active" ? "" : " disabled"}>Revoke</button>
-            </div></td>
-          </tr>`,
-        )
-        .join("");
+    const issue = async () => {
+      const key = generateKey();
+      const hash = await sha256(key);
+      id = `key_${hash.slice(0, 6)}`;
+      revoked = false;
+      setStatus("active");
+      reveal(keyEl, key);
+      reveal(hashEl, hash);
+      out.innerHTML = `<span class="text-muted-foreground">// keys.create({ ownerId: "org_42", scopes: ["read", "write"] })\n// saved ${id} with keyHash ${hash.slice(0, 12)}…</span>`;
     };
 
-    rowsEl.addEventListener("click", (event) => {
-      const button = (event.target as HTMLElement).closest<HTMLButtonElement>("[data-act]");
-      const id = button?.closest<HTMLElement>("tr")?.dataset.id;
-      const key = keys.find((k) => k.id === id);
-      if (!(button && key)) return;
-      newestId = "";
-
-      if (button.dataset.act === "revoke") {
-        key.status = "revoked";
-        render();
-        log(`await keys.revoke("${key.id}")\n<span class="c">// revokedAt is saved. The next request\n// with this key fails on every server.</span>`);
-        return;
-      }
-
-      const header = `Bearer sk_live_…${key.last4}`;
-      if (key.status === "active") {
-        key.lastUsed = "just now";
-        render();
-        log(
-          `await keys.verify(req.headers)\n<span class="c">// Authorization: ${header}</span>\n\n<span class="ok">{ valid: true,</span>\n  record: { id: "${key.id}",\n    name: "${escapeHtml(key.name)}",\n    scopes: [${key.scopes.map((s) => `"${s}"`).join(", ")}] } }\n\n<span class="c">// lastUsedAt updated</span>`,
-        );
-      } else {
-        const code = key.status === "revoked" ? "REVOKED" : "EXPIRED";
-        log(
-          `await keys.verify(req.headers)\n<span class="c">// Authorization: ${header}</span>\n\n<span class="bad">{ valid: false,\n  errorCode: "${code}" }</span>\n\n<span class="c">// Respond with 401 and say why.</span>`,
-        );
-      }
+    verifyBtn.addEventListener("click", () => {
+      const result = revoked
+        ? `{ valid: false, errorCode: "REVOKED" }`
+        : `{ valid: true, record: { id: "${id}", ownerId: "org_42", scopes: ["read", "write"] } }`;
+      out.textContent = `> await keys.verify(headers)\n${result}`;
     });
 
-    createBtn.addEventListener("click", () => {
-      created += 1;
-      const secret = generateSecret();
-      const id = `key_${secret.slice(-4).toLowerCase()}`;
-      const name = created === 1 ? "Billing worker" : `New key ${created}`;
-      keys.unshift({ id, name, last4: secret.slice(-4), scopes: ["read"], lastUsed: "never", status: "active" });
-      newestId = id;
-      render();
-      revealKey.textContent = secret;
-      reveal.hidden = false;
-      log(
-        `await keys.create({\n  ownerId: "org_42",\n  name: "${name}",\n  scopes: ["read"],\n})\n\n<span class="c">// Returns the secret once and saves\n// only its SHA-256 hash.</span>\n{ key: "sk_live_…${secret.slice(-4)}",\n  record: { id: "${id}", … } }`,
-      );
+    revokeBtn.addEventListener("click", () => {
+      revoked = true;
+      setStatus("revoked");
+      out.textContent = `> await keys.revoke("${id}")\n// revokedAt set. Every server rejects this key from now on.`;
     });
 
-    revealCopy.addEventListener("click", async () => {
-      try {
-        await navigator.clipboard.writeText(revealKey.textContent ?? "");
-        revealCopy.dataset.copied = "";
-        setTimeout(() => delete revealCopy.dataset.copied, 1600);
-      } catch {
-        revealCopy.title = "Copy failed";
-      }
-    });
-
-    render();
-    log(`<span class="c">// Press Test on a key to run keys.verify,\n// or Revoke to see it stop working.</span>`);
+    newBtn.addEventListener("click", issue);
+    issue();
   }
 
   for (const button of document.querySelectorAll<HTMLButtonElement>("[data-copy]")) {
     button.addEventListener("click", async () => {
+      const label = button.querySelector("[data-copy-label]");
       try {
         await navigator.clipboard.writeText(button.dataset.copy ?? "");
         button.dataset.copied = "";
-        setTimeout(() => delete button.dataset.copied, 1600);
+        if (label) label.textContent = "copied";
+        setTimeout(() => {
+          delete button.dataset.copied;
+          if (label) label.textContent = "copy";
+        }, 1600);
       } catch {
-        button.title = "Copy failed";
+        if (label) label.textContent = "copy failed";
       }
     });
   }

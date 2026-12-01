@@ -318,6 +318,38 @@ export function createKyselyStore(options: KyselyAdapterConfig): Storage {
 						throw new Error(`API key with id ${id} not found`);
 					}
 
+					if (
+						(provider === "mysql" || provider === "sqlite") &&
+						!context.schema.flattenMetadata
+					) {
+						// json_set/json_remove change only the given fields in one
+						// statement, so a concurrent update can't be overwritten.
+						const metadataCol = context.getColumnName("apikey", "metadata");
+						const { set, remove } = context.metadataPatch(fields);
+						const asJson = (value: unknown) =>
+							provider === "mysql"
+								? sql`CAST(${JSON.stringify(value)} AS JSON)`
+								: sql`json(${JSON.stringify(value)})`;
+						let merged = sql`${sql.ref(metadataCol)}`;
+						if (remove.length > 0) {
+							merged = sql`json_remove(${merged}, ${sql.join(remove.map((key) => `$.${key}`))})`;
+						}
+						const changes = Object.entries(set);
+						if (changes.length > 0) {
+							merged = sql`json_set(${merged}, ${sql.join(
+								changes.map(
+									([key, value]) => sql`${`$.${key}`}, ${asJson(value)}`
+								)
+							)})`;
+						}
+						await db
+							.updateTable(table)
+							.set({ [metadataCol]: merged })
+							.where(idCol, "=", id)
+							.execute();
+						return;
+					}
+
 					await db
 						.updateTable(table)
 						.set(context.transformApiKeyUpdate(existing, fields))

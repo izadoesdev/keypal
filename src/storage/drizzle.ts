@@ -231,6 +231,39 @@ export function createDrizzleStore(options: DrizzleAdapterConfig): Storage {
 						throw new Error(`API key with id ${id} not found`);
 					}
 
+					if (!context.schema.flattenMetadata) {
+						// MySQL and SQLite: json_set/json_remove change only the given
+						// fields in one statement, so a concurrent update can't be
+						// overwritten.
+						const metadataCol = context.getColumnName("apikey", "metadata");
+						const { set, remove } = context.metadataPatch(fields);
+						const asJson = (value: unknown) =>
+							provider === "mysql"
+								? sql`CAST(${JSON.stringify(value)} AS JSON)`
+								: sql`json(${JSON.stringify(value)})`;
+						let merged = sql`${table[metadataCol]}`;
+						if (remove.length > 0) {
+							merged = sql`json_remove(${merged}, ${sql.join(
+								remove.map((key) => sql`${`$.${key}`}`),
+								sql`, `
+							)})`;
+						}
+						const changes = Object.entries(set);
+						if (changes.length > 0) {
+							merged = sql`json_set(${merged}, ${sql.join(
+								changes.map(
+									([key, value]) => sql`${`$.${key}`}, ${asJson(value)}`
+								),
+								sql`, `
+							)})`;
+						}
+						await db
+							.update(table)
+							.set({ [metadataCol]: merged })
+							.where(eq(table[idCol], id));
+						return;
+					}
+
 					await db
 						.update(table)
 						.set(context.transformApiKeyUpdate(existing, fields))

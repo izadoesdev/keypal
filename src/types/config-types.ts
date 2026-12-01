@@ -70,7 +70,10 @@ export type ConfigInput<TKey extends VerifiableKey = ApiKeyRecord> = {
 	storage?: Storage | KeyLookup<TKey> | "memory" | "redis";
 
 	/**
-	 * Caching strategy for verified keys
+	 * Caches which key id a key hash belongs to. verify still reads the key by
+	 * id every time, so revoking or disabling it anywhere applies at once. With
+	 * Redis storage the in-memory cache saves one round trip; other setups save
+	 * nothing. Needs `findById`.
 	 * - true: In-memory cache
 	 * - "redis": Redis cache (requires redis client)
 	 * - Custom Cache object: Use your own cache implementation

@@ -1,12 +1,14 @@
 ---
 title: Caching
-description: Improve performance with caching
+description: What the key cache saves and what it doesn't
 icon: Zap
 ---
 
 # Caching
 
-keypal supports caching to reduce database load and improve verification performance.
+The cache remembers which key id a key hash belongs to. `verify` still reads the key by id on every call, so a key revoked or disabled on any server stops working at once, never after the cache expires.
+
+Because of that re-read, the cache only helps in one setup: the in-memory cache (`cache: true`) with Redis storage, where it saves the hash-index round trip. A Redis cache costs the same round trip it saves, and with a SQL database finding a key by hash costs the same as finding it by id, so in those setups leave it off.
 
 ## Cache Types
 
@@ -42,11 +44,11 @@ const keys = createKeys({
 
 ## How Caching Works
 
-1. **On Verify**: After successful verification, the key is cached
-2. **Cache Lookup**: Subsequent verifications check cache first
-3. **Cache Miss**: If not in cache, query storage and cache result
-4. **TTL**: Cached entries expire after the configured TTL
-5. **Validation**: Cached data is validated on retrieval to prevent corruption issues
+1. **Valid key**: After a key verifies, its hash → id is cached
+2. **Cache hit**: The next verify reads the key by that id and checks it again (revoked, expired, disabled, and that the stored hash still matches)
+3. **Cache miss or mismatch**: verify looks the key up by hash and caches the result
+4. **Failed check**: The entry is removed, so failures are never cached
+5. **TTL**: Entries expire after `cacheTtl` seconds
 
 ## Cache Invalidation
 
@@ -88,9 +90,6 @@ const cache = new MemoryCache({
 
 ## Best Practices
 
-1. **Enable caching in production** to reduce database load
-2. **Use Redis cache** for distributed applications
-3. **Set appropriate TTL** based on your needs (60-300 seconds is common)
-4. **Monitor cache hit rates** to optimize performance
-5. **Call `dispose()`** on MemoryCache when shutting down to prevent timer leaks
+1. **Use `cache: true` with Redis storage**, where it saves a round trip per verify; leave caching off otherwise
+2. **Call `dispose()`** on MemoryCache when shutting down to prevent timer leaks
 

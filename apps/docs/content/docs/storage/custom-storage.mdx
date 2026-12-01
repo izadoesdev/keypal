@@ -12,7 +12,7 @@ Implement your own storage adapter by implementing the `Storage` interface.
 
 ```typescript
 import type { Storage } from 'keypal'
-import type { ApiKeyRecord, ApiKeyMetadata } from 'keypal'
+import type { ApiKeyRecord, ApiKeyMutableFields } from 'keypal'
 import type { AuditLog, AuditLogQuery, AuditLogStats } from 'keypal'
 
 const customStorage: Storage = {
@@ -41,8 +41,8 @@ const customStorage: Storage = {
     // Find keys by tags
   },
 
-  updateMetadata: async (id: string, metadata: Partial<ApiKeyMetadata>): Promise<void> => {
-    // Update key metadata
+  update: async (id: string, fields: Partial<ApiKeyMutableFields>): Promise<void> => {
+    // Write only the given fields, without overwriting concurrent changes to others
   },
 
   delete: async (id: string): Promise<void> => {

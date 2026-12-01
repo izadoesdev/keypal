@@ -10,7 +10,7 @@ A TypeScript library for secure API key management with cryptographic hashing, e
 
 - **Secure by Default**: SHA-256/SHA-512 hashing with optional salt and timing-safe comparison
 - **Smart Key Detection**: Automatically extracts keys from `Authorization`, `x-api-key`, or custom headers
-- **Built-in Caching**: Optional in-memory or Redis caching for validated keys
+- **Built-in Caching**: Optional cache from key hash to key id; with Redis storage, the in-memory cache saves a round trip per verify
 - **Flexible Storage**: Memory, Redis, Drizzle ORM, Prisma, and Kysely adapters included
 - **Scope-based Permissions**: Fine-grained access control with resource-specific scopes
 - **Tags**: Organize and find keys by tags
@@ -68,7 +68,6 @@ import { createKeys } from 'keypal'
 
 const keys = createKeys({
   prefix: 'sk_',
-  cache: true,
 })
 
 // Create a key
@@ -105,7 +104,9 @@ const keys = createKeys({
   storage: 'redis',  // or custom Storage instance
   redis,             // required when storage/cache is 'redis'
   
-  // Caching
+  // Caching: maps a key's hash to its id. verify still reads the key by id
+  // every time, so a revoke or disable made anywhere applies at once. Only the
+  // in-memory cache with Redis storage saves anything (one round trip).
   cache: true,       // in-memory cache
   // cache: 'redis', // Redis cache
   cacheTtl: 60,
@@ -541,7 +542,6 @@ const db = drizzle(pool, { schema: { apikey } })
 const keys = createKeys({
   prefix: 'sk_prod_',
   storage: new DrizzleStore({ db, table: apikey }),
-  cache: true,
 })
 ```
 
@@ -590,7 +590,6 @@ const prisma = new PrismaClient()
 const keys = createKeys({
   prefix: 'sk_prod_',
   storage: new PrismaStore({ prisma, model: 'apiKey' }),
-  cache: true,
 })
 ```
 
@@ -626,7 +625,6 @@ const db = new Kysely({
 const keys = createKeys({
   prefix: 'sk_prod_',
   storage: new KyselyStore({ db, table: 'api_keys' }),
-  cache: true,
 })
 ```
 
@@ -656,7 +654,8 @@ const customStorage: Storage = {
   findByOwner: async (ownerId) => { /* ... */ },
   findByTag: async (tag, ownerId) => { /* ... */ },
   findByTags: async (tags, ownerId) => { /* ... */ },
-  updateMetadata: async (id, metadata) => { /* ... */ },
+  // Partial changes: write only the given fields, without overwriting concurrent changes to others
+  update: async (id, fields) => { /* ... */ },
   delete: async (id) => { /* ... */ },
   deleteByOwner: async (ownerId) => { /* ... */ },
 }
@@ -829,12 +828,11 @@ try {
 const keys = createKeys({
   prefix: 'sk_',
   storage: store,
-  cache: true,
 })
 
 // Update metadata with error handling
 try {
-  await store.updateMetadata(keyId, {
+  await store.update(keyId, {
     name: 'Updated Key',
     scopes: ['admin'],
   })
@@ -1031,21 +1029,19 @@ app.delete('/api/keys/:id', async (c) => {
 
 3. **Use scopes**: Implement least-privilege access
 
-4. **Enable caching**: Reduce database load in production
+4. **Use HTTPS**: Always use HTTPS to prevent key interception
 
-5. **Use HTTPS**: Always use HTTPS to prevent key interception
+5. **Monitor usage**: Track `lastUsedAt` to identify unused keys
 
-6. **Monitor usage**: Track `lastUsedAt` to identify unused keys
-
-7. **Rotate keys**: Implement regular key rotation policies
+6. **Rotate keys**: Implement regular key rotation policies
    ```typescript
    // Rotate keys periodically
    const { key: newKey } = await keys.rotate(oldRecord.id)
    ```
 
-8. **Use soft revocation**: Revoked keys are kept with `revokedAt` timestamp for audit trails (Redis TTL: 7 days, Drizzle: forever)
+7. **Use soft revocation**: Revoked keys are kept with `revokedAt` timestamp for audit trails (Redis TTL: 7 days, Drizzle: forever)
 
-9. **Enable/Disable rather than revoke**: Temporarily disable keys instead of revoking them
+8. **Enable/Disable rather than revoke**: Temporarily disable keys instead of revoking them
 
 ## TypeScript Types
 

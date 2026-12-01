@@ -573,6 +573,18 @@ describe("RedisStore", () => {
 			expect(await store.findById(record.id)).not.toBeNull();
 		});
 
+		it("keeps a skipped key's index entry if the key then moves back", async () => {
+			const { record } = await keys.create({ ownerId: "owner_b" });
+			// A stale entry in A's index: the owner check skips the key...
+			await redis.sadd("apikey:owner:owner_a", record.id);
+			await store.deleteByOwner("owner_a");
+			// ...and when the key then moves to A, A's index still lists it.
+			await store.update(record.id, { ownerId: "owner_a" });
+
+			expect(await store.findById(record.id)).not.toBeNull();
+			expect(await store.findByOwner("owner_a")).toHaveLength(1);
+		});
+
 		it("repairs a missing owner index entry when the owner update is repeated", async () => {
 			const { record } = await keys.create({ ownerId: "owner_a" });
 			await store.update(record.id, { ownerId: "owner_b" });

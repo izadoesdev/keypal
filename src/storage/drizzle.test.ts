@@ -98,7 +98,8 @@ describe("DrizzleStore", () => {
 		});
 
 		it("keeps a revoke that commits while a usage write waits on the row", async () => {
-			const LOCK_WAIT_MS = 200;
+			const LOCK_POLLS = 100;
+			const LOCK_POLL_MS = 20;
 			const revokedAt = "2025-04-01T00:00:00.000Z";
 			const usedAt = "2025-04-02T00:00:00.000Z";
 			const { record } = await keys.create({ ownerId: "row_lock_owner" });
@@ -113,7 +114,18 @@ describe("DrizzleStore", () => {
 					[JSON.stringify({ revokedAt }), record.id]
 				);
 				const usage = store.update(record.id, { lastUsedAt: usedAt });
-				await new Promise((resolve) => setTimeout(resolve, LOCK_WAIT_MS));
+				// Commit only once Postgres reports the usage write waiting on the lock.
+				let blocked = false;
+				for (let poll = 0; poll < LOCK_POLLS && !blocked; poll++) {
+					const { rows } = await pool.query(
+						"SELECT count(*)::int AS waiting FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND datname = current_database()"
+					);
+					blocked = rows[0]?.waiting > 0;
+					if (!blocked) {
+						await new Promise((resolve) => setTimeout(resolve, LOCK_POLL_MS));
+					}
+				}
+				expect(blocked).toBe(true);
 				await locker.query("COMMIT");
 				await usage;
 			} finally {

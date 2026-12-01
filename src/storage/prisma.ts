@@ -62,7 +62,8 @@ export type PrismaAdapterConfig = {
  * Create a Prisma storage adapter for API keys
  *
  * **Supports:**
- * - PostgreSQL, MySQL, SQLite, MongoDB, SQL Server
+ * - PostgreSQL (the owner and tag queries use JSON path and array filters
+ *   that Prisma only offers there; the tests run on PostgreSQL)
  * - Custom column names
  * - Custom model names
  * - Flattened metadata schema

@@ -1399,4 +1399,14 @@ describe("KyselyStore database detection", () => {
 		expect(warn).not.toHaveBeenCalled();
 		warn.mockRestore();
 	});
+
+	it("accepts a Kysely instance typed with the app's own schema", () => {
+		// A type check as much as a runtime one: tsc rejects this line if the
+		// adapter only accepts Kysely<KyselyDB>.
+		type AppDatabase = { apikey: { id: string; keyHash: string } };
+		const appDb = new Kysely<AppDatabase>({
+			dialect: new PostgresDialect({ pool: new Pool() }),
+		});
+		expect(() => new KyselyStore({ db: appDb, table: "apikey" })).not.toThrow();
+	});
 });

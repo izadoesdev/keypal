@@ -29,9 +29,12 @@ export type KyselyDB = {
 export type KyselyAdapterConfig = {
 	/**
 	 * The Kysely database instance
-	 * Supports PostgreSQL, MySQL, SQLite, and other Kysely dialects
+	 * Supports PostgreSQL, MySQL, SQLite, and other Kysely dialects. Typed
+	 * loosely so an app's own `Kysely<Database>` (or an untyped instance) is
+	 * accepted; Kysely's schema type parameter doesn't vary covariantly.
 	 */
-	db: Kysely<KyselyDB>;
+	// biome-ignore lint/suspicious/noExplicitAny: accept any Kysely schema
+	db: Kysely<any>;
 
 	/**
 	 * Table name for API keys
@@ -66,7 +69,7 @@ type DatabaseProvider = "pg" | "mysql" | "sqlite" | "mssql";
 /**
  * Detect the database provider from the DB instance
  */
-function detectProvider(db: Kysely<KyselyDB>): DatabaseProvider {
+function detectProvider(db: KyselyAdapterConfig["db"]): DatabaseProvider {
 	// The executor is always a DefaultQueryExecutor; its adapter names the
 	// database (PostgresAdapter, MysqlAdapter, SqliteAdapter, MssqlAdapter).
 	const executor = db.getExecutor?.();

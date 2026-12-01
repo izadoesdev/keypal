@@ -801,7 +801,9 @@ export class ApiKeyManager<TKey extends VerifiableKey = ApiKeyRecord> {
 
 /** Keys verified against the app's own table: verify returns its rows. */
 export function createKeys<TKey extends VerifiableKey>(
-	config: ConfigInput<TKey> & { storage: KeyLookup<TKey> }
+	// Omit, so the lookup's callbacks are typed by KeyLookup alone rather than
+	// by its union with Storage, whose update takes different arguments.
+	config: Omit<ConfigInput<TKey>, "storage"> & { storage: KeyLookup<TKey> }
 ): ApiKeyManager<TKey>;
 /** A config held in a variable, typed for the app's own rows. */
 export function createKeys<TKey extends VerifiableKey = ApiKeyRecord>(

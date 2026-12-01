@@ -47,7 +47,7 @@ export type ConfigInput<TKey extends VerifiableKey = ApiKeyRecord> = {
 	algorithm?: "sha256" | "sha512";
 
 	/**
-	 * Custom alphabet for key generation (default: URL-safe base64)
+	 * Custom alphabet for key generation (default: A–Z, a–z and 0–9)
 	 * @example "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
 	 */
 	alphabet?: string;

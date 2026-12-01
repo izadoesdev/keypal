@@ -1046,30 +1046,27 @@ app.delete('/api/keys/:id', async (c) => {
 ## TypeScript Types
 
 ```typescript
-interface ApiKeyRecord {
+// Fields sit on the record itself; there is no nested metadata object.
+type ApiKeyRecord = {
   id: string
   keyHash: string
-  metadata: ApiKeyMetadata
-}
-
-interface ApiKeyMetadata {
   ownerId: string
   name?: string
   description?: string
   scopes?: string[]
-  resources?: Record<string, string[]> // Resource-specific scopes (e.g., { "project:123": ["read", "write"] })
-  tags?: string[]
-  expiresAt: string | null
+  resources?: Record<string, string[]> // e.g. { "project:123": ["read", "write"] }
+  expiresAt?: Date | string | null
   createdAt?: string
   lastUsedAt?: string
   enabled?: boolean
-  revokedAt?: string | null
+  revokedAt?: Date | string | null
   rotatedTo?: string | null
+  tags?: string[]
 }
 
-interface VerifyResult {
+type VerifyResult<TKey = ApiKeyRecord> = {
   valid: boolean
-  record?: ApiKeyRecord
+  record?: TKey
   error?: string
   errorCode?: ApiKeyErrorCode
 }

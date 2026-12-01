@@ -1818,4 +1818,34 @@ describe("ApiKeyManager - verifying against an app's own table", () => {
 			code: ApiKeyErrorCode.STORAGE_NOT_SUPPORTED,
 		});
 	});
+
+	it("types an inline lookup's callbacks without annotations", async () => {
+		// The parameters below are unannotated on purpose: tsc reports implicit
+		// any here if createKeys stops typing them from KeyLookup.
+		const writes: string[] = [];
+		const storedHash = createKeys({ prefix: "app_" }).hashKey("app_inline");
+		const keys = createKeys({
+			prefix: "app_",
+			storage: {
+				findByHash: (keyHash) =>
+					Promise.resolve(
+						keyHash === storedHash
+							? {
+									id: "key_inline",
+									keyHash,
+									enabled: true,
+									expiresAt: null,
+									revokedAt: null,
+								}
+							: null
+					),
+				update: (id, { lastUsedAt }) => {
+					writes.push(`${id}@${lastUsedAt}`);
+					return Promise.resolve();
+				},
+			},
+		});
+		expect((await keys.verify("app_inline")).valid).toBe(true);
+		await vi.waitFor(() => expect(writes).toHaveLength(1));
+	});
 });

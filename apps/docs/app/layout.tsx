@@ -9,7 +9,7 @@ const manrope = Manrope({
 
 export const metadata: Metadata = {
 	// Absolute URLs for social preview images.
-	metadataBase: new URL("https://keypal-docs-databuddy.unkey.app"),
+	metadataBase: new URL("https://keypal.dev"),
 	title: "keypal - Secure API Key Management",
 	description:
 		"Secure API key management for TypeScript with cryptographic hashing, expiration, scopes, and pluggable storage adapters.",

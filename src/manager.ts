@@ -62,6 +62,8 @@ const DEFAULT_REVOKED_KEY_TTL_SECONDS = 604_800;
 const DEFAULT_USAGE_TRACKING_INTERVAL_SECONDS = 60;
 /** Bounds the per-process record of recent lastUsedAt writes. */
 const MAX_TRACKED_USAGE_KEYS = 10_000;
+/** How soon a failed lastUsedAt write may be retried. */
+const USAGE_RETRY_DELAY_MS = 5000;
 const MS_PER_SECOND = 1000;
 /** Longer inputs are rejected before hashing, unless the configured keys are longer. */
 const MAX_KEY_LENGTH = 512;
@@ -502,9 +504,20 @@ export class ApiKeyManager {
 			this.usageWrittenUntil.delete(id);
 			this.usageWrittenUntil.set(id, now + this.usageTrackingIntervalMs);
 		}
+		const deadline = this.usageWrittenUntil.get(id);
 		this.updateLastUsed(id).catch((error) => {
-			// Let the next verify retry instead of waiting out the interval.
-			this.usageWrittenUntil.delete(id);
+			// Retry soon rather than waiting out the interval, but only if no later
+			// write has replaced this attempt's deadline.
+			if (
+				deadline !== undefined &&
+				this.usageWrittenUntil.get(id) === deadline
+			) {
+				this.usageWrittenUntil.set(
+					id,
+					Date.now() +
+						Math.min(this.usageTrackingIntervalMs, USAGE_RETRY_DELAY_MS)
+				);
+			}
 			logger.error("Failed to track usage:", error);
 		});
 	}

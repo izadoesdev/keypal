@@ -1573,18 +1573,58 @@ describe("ApiKeyManager - review follow-ups", () => {
 		);
 	});
 
-	it("retries a failed lastUsedAt write on the next verify", async () => {
+	it("retries a failed lastUsedAt write after a short delay", async () => {
+		const RETRY_DELAY_MS = 5000;
 		const storage = new MemoryStore();
 		const keys = createKeys({ prefix: "sk_", storage });
 		const { key } = await keys.create({ ownerId: "user_1" });
 		const update = vi
 			.spyOn(storage, "update")
 			.mockRejectedValueOnce(new Error("storage down"));
+		const now = Date.now();
+		const clock = vi.spyOn(Date, "now").mockReturnValue(now);
 
 		await keys.verify(key);
 		await vi.waitFor(() => expect(update).toHaveBeenCalledTimes(1));
 		await keys.verify(key);
+		expect(update).toHaveBeenCalledTimes(1);
+
+		clock.mockReturnValue(now + RETRY_DELAY_MS + 1);
+		await keys.verify(key);
+		clock.mockRestore();
+		expect(update).toHaveBeenCalledTimes(2);
+	});
+
+	it("keeps a newer write's deadline when an older overlapping write fails", async () => {
+		const INTERVAL_SECONDS = 60;
+		const MS_PER_SECOND = 1000;
+		const storage = new MemoryStore();
+		const keys = createKeys({ prefix: "sk_", storage });
+		const { key } = await keys.create({ ownerId: "user_1" });
+		let failFirstWrite: ((error: Error) => void) | undefined;
+		const update = vi
+			.spyOn(storage, "update")
+			.mockImplementationOnce(
+				() =>
+					new Promise((_, reject) => {
+						failFirstWrite = reject;
+					})
+			)
+			.mockResolvedValue(undefined);
+		const now = Date.now();
+		const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+
+		await keys.verify(key); // first write, still pending
+		const later = now + INTERVAL_SECONDS * MS_PER_SECOND + 1;
+		clock.mockReturnValue(later);
+		await keys.verify(key); // interval passed: second write starts
+		failFirstWrite?.(new Error("storage down"));
 		await vi.waitFor(() => expect(update).toHaveBeenCalledTimes(2));
+		await Promise.resolve();
+
+		await keys.verify(key); // the second write's deadline still holds
+		clock.mockRestore();
+		expect(update).toHaveBeenCalledTimes(2);
 	});
 
 	it("refuses a cache-only Redis client for Redis storage", () => {

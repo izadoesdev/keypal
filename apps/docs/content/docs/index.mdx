@@ -10,7 +10,7 @@ A TypeScript library for secure API key management with cryptographic hashing, e
 
 - **Secure by Default**: SHA-256/SHA-512 hashing with optional salt and timing-safe comparison
 - **Smart Key Detection**: Automatically extracts keys from `Authorization`, `x-api-key`, or custom headers
-- **Built-in Caching**: Optional in-memory or Redis caching for validated keys
+- **Built-in Caching**: Optional cache from key hash to key id; with Redis storage, the in-memory cache saves a round trip per verify
 - **Flexible Storage**: Memory, Redis, Drizzle ORM, Prisma, and Kysely adapters included
 - **Scope-based Permissions**: Fine-grained access control with resource-specific scopes
 - **Tags**: Organize and find keys by tags

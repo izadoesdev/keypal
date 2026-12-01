@@ -59,6 +59,12 @@ const BEARER_PREFIX_REGEX = /^bearer\s+/i;
 const DEFAULT_KEY_LENGTH = 32;
 /** Seven days. */
 const DEFAULT_REVOKED_KEY_TTL_SECONDS = 604_800;
+const DEFAULT_USAGE_TRACKING_INTERVAL_SECONDS = 60;
+/** Bounds the per-process record of recent lastUsedAt writes. */
+const MAX_TRACKED_USAGE_KEYS = 10_000;
+const MS_PER_SECOND = 1000;
+/** Longer inputs are rejected before hashing, unless the configured keys are longer. */
+const MAX_KEY_LENGTH = 512;
 
 const STATUS_ERROR_CODES: Record<
 	Exclude<KeyStatus, "active">,
@@ -78,6 +84,7 @@ export type VerifyOptions = {
 
 export class ApiKeyManager {
 	private readonly config: Config;
+	private readonly maxKeyLength: number;
 	private readonly storage: Storage;
 	private readonly cache?: Cache;
 	private readonly cacheTtl: number;
@@ -86,8 +93,12 @@ export class ApiKeyManager {
 	/** Set only when keypal created the Redis store, which owns revoked-key expiry. */
 	private readonly redisStore?: RedisStore;
 	private readonly autoTrackUsage: boolean;
+	private readonly usageTrackingIntervalMs: number;
+	/** Key id → time before which lastUsedAt is not written again. */
+	private readonly usageWrittenUntil = new Map<string, number>();
 	private readonly auditLogsEnabled: boolean;
 	private readonly defaultContext?: ActionContext;
+	private readonly impliedScopes?: ScopeCheckOptions["impliedScopes"];
 
 	constructor(config: ConfigInput = {}) {
 		const salt = config.salt
@@ -102,11 +113,19 @@ export class ApiKeyManager {
 			salt,
 		};
 
+		this.maxKeyLength = Math.max(
+			MAX_KEY_LENGTH,
+			(config.prefix?.length ?? 0) + (this.config.length ?? DEFAULT_KEY_LENGTH)
+		);
 		this.revokedKeyTtl =
 			config.revokedKeyTtl ?? DEFAULT_REVOKED_KEY_TTL_SECONDS;
 		this.autoTrackUsage = config.autoTrackUsage ?? true;
+		this.usageTrackingIntervalMs =
+			(config.usageTrackingInterval ??
+				DEFAULT_USAGE_TRACKING_INTERVAL_SECONDS) * MS_PER_SECOND;
 		this.auditLogsEnabled = config.auditLogs ?? false;
 		this.defaultContext = config.auditContext;
+		this.impliedScopes = config.impliedScopes;
 
 		if (config.storage === "redis") {
 			if (!config.redis) {
@@ -221,7 +240,10 @@ export class ApiKeyManager {
 			return createErrorResult(ApiKeyErrorCode.MISSING_KEY);
 		}
 
-		if (this.config.prefix && !key.startsWith(this.config.prefix)) {
+		if (
+			key.length > this.maxKeyLength ||
+			(this.config.prefix && !key.startsWith(this.config.prefix))
+		) {
 			return createErrorResult(ApiKeyErrorCode.INVALID_FORMAT);
 		}
 
@@ -260,9 +282,7 @@ export class ApiKeyManager {
 		}
 
 		if (this.autoTrackUsage && !options.skipTracking) {
-			this.updateLastUsed(record.id).catch((err) => {
-				logger.error("Failed to track usage:", err);
-			});
+			this.trackUsage(record.id);
 		}
 
 		return { valid: true, record };
@@ -446,6 +466,27 @@ export class ApiKeyManager {
 		}
 	}
 
+	/**
+	 * Writes lastUsedAt in the background, at most once per key per
+	 * usageTrackingInterval in this process, so busy keys don't cost a write
+	 * per request.
+	 */
+	private trackUsage(id: string): void {
+		const now = Date.now();
+		if ((this.usageWrittenUntil.get(id) ?? 0) > now) {
+			return;
+		}
+		if (this.usageTrackingIntervalMs > 0) {
+			if (this.usageWrittenUntil.size >= MAX_TRACKED_USAGE_KEYS) {
+				this.usageWrittenUntil.clear();
+			}
+			this.usageWrittenUntil.set(id, now + this.usageTrackingIntervalMs);
+		}
+		this.updateLastUsed(id).catch((error) => {
+			logger.error("Failed to track usage:", error);
+		});
+	}
+
 	async updateLastUsed(id: string): Promise<void> {
 		await this.storage.update(id, {
 			lastUsedAt: new Date().toISOString(),
@@ -544,10 +585,7 @@ export class ApiKeyManager {
 		scope: PermissionScope,
 		options?: ScopeCheckOptions
 	): boolean {
-		return hasScope(record.scopes, scope, {
-			...options,
-			resources: options?.resources ?? record.resources,
-		});
+		return hasScope(record.scopes, scope, this.scopeOptions(record, options));
 	}
 
 	hasAnyScope(
@@ -555,10 +593,11 @@ export class ApiKeyManager {
 		requiredScopes: PermissionScope[],
 		options?: ScopeCheckOptions
 	): boolean {
-		return hasAnyScope(record.scopes, requiredScopes, {
-			...options,
-			resources: options?.resources ?? record.resources,
-		});
+		return hasAnyScope(
+			record.scopes,
+			requiredScopes,
+			this.scopeOptions(record, options)
+		);
 	}
 
 	hasAllScopes(
@@ -566,10 +605,23 @@ export class ApiKeyManager {
 		requiredScopes: PermissionScope[],
 		options?: ScopeCheckOptions
 	): boolean {
-		return hasAllScopes(record.scopes, requiredScopes, {
+		return hasAllScopes(
+			record.scopes,
+			requiredScopes,
+			this.scopeOptions(record, options)
+		);
+	}
+
+	/** The record's resources and the configured implications, unless the caller overrides them. */
+	private scopeOptions(
+		record: ApiKeyRecord,
+		options?: ScopeCheckOptions
+	): ScopeCheckOptions {
+		return {
 			...options,
 			resources: options?.resources ?? record.resources,
-		});
+			impliedScopes: options?.impliedScopes ?? this.impliedScopes,
+		};
 	}
 
 	async verifyFromHeaders(

@@ -327,3 +327,49 @@ describe("scopes (with resources)", () => {
 		});
 	});
 });
+
+describe("implied scopes", () => {
+	const impliedScopes = {
+		admin: ["manage:websites", "read:data"],
+		"manage:websites": ["delete:visitor_data"],
+		// A cycle must not loop forever.
+		"read:data": ["admin"],
+	};
+
+	it("grants implied scopes transitively", () => {
+		expect(
+			hasScope(["manage:websites"], "delete:visitor_data", { impliedScopes })
+		).toBe(true);
+		expect(
+			hasAllScopes(["admin"], ["read:data", "delete:visitor_data"], {
+				impliedScopes,
+			})
+		).toBe(true);
+	});
+
+	it("does not grant scopes nothing implies", () => {
+		expect(hasScope(["manage:websites"], "read:data", { impliedScopes })).toBe(
+			false
+		);
+		expect(
+			hasAnyScope(["delete:visitor_data"], ["manage:websites"], {
+				impliedScopes,
+			})
+		).toBe(false);
+	});
+
+	it("applies implications to resource scopes", () => {
+		const options = {
+			impliedScopes,
+			resource: "website:site_1",
+			resources: { "website:site_1": ["manage:websites"] },
+		};
+		expect(hasScope([], "delete:visitor_data", options)).toBe(true);
+		expect(
+			hasScope([], "delete:visitor_data", {
+				...options,
+				resource: "website:other",
+			})
+		).toBe(false);
+	});
+});

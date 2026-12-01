@@ -113,6 +113,20 @@ export type ConfigInput = {
 	autoTrackUsage?: boolean;
 
 	/**
+	 * Seconds between lastUsedAt writes for the same key in one process.
+	 * Busy keys otherwise cost a storage write per request. 0 writes on every verify.
+	 * @default 60
+	 */
+	usageTrackingInterval?: number;
+
+	/**
+	 * Scopes that grant other scopes, applied by the manager's scope checks.
+	 * Use it so a broad scope keeps working after you split out a narrower one.
+	 * @example { "manage:websites": ["delete:visitor_data"] }
+	 */
+	impliedScopes?: Readonly<Record<string, readonly string[]>>;
+
+	/**
 	 * Enable audit logging for key actions
 	 * @default false
 	 */

@@ -91,6 +91,10 @@ const keys = createKeys({
   
   // Usage tracking
   autoTrackUsage: true, // Automatically update lastUsedAt on verify
+  usageTrackingInterval: 60, // At most one lastUsedAt write per key per 60s (0 = every verify)
+
+  // Scopes that grant other scopes (applied transitively)
+  impliedScopes: { admin: ['read', 'write'] },
   
   // Audit logging (opt-in)
   auditLogs: true,  // Enable audit logging

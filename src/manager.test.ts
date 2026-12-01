@@ -1426,3 +1426,90 @@ describe("ApiKeyManager - enable and disable", () => {
 		});
 	});
 });
+
+describe("ApiKeyManager - usage tracking", () => {
+	const USAGE_INTERVAL_SECONDS = 60;
+	const MS_PER_SECOND = 1000;
+	const USAGE_INTERVAL_MS = USAGE_INTERVAL_SECONDS * MS_PER_SECOND;
+
+	async function trackedKeys(usageTrackingInterval?: number) {
+		const storage = new MemoryStore();
+		const keys = createKeys({ prefix: "sk_", storage, usageTrackingInterval });
+		const { key, record } = await keys.create({ ownerId: "user_1" });
+		const update = vi.spyOn(storage, "update");
+		return { keys, key, record, update };
+	}
+
+	const lastUsedWrites = (calls: Parameters<MemoryStore["update"]>[]) =>
+		calls.filter(([, fields]) => "lastUsedAt" in fields).length;
+
+	it("writes lastUsedAt once per key per interval", async () => {
+		const { keys, key, update } = await trackedKeys();
+		await keys.verify(key);
+		await keys.verify(key);
+		await keys.verify(key);
+		expect(lastUsedWrites(update.mock.calls)).toBe(1);
+	});
+
+	it("writes again once the interval has passed", async () => {
+		const { keys, key, update } = await trackedKeys(USAGE_INTERVAL_SECONDS);
+		const now = Date.now();
+		const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+		await keys.verify(key);
+		clock.mockReturnValue(now + USAGE_INTERVAL_MS + 1);
+		await keys.verify(key);
+		clock.mockRestore();
+		expect(lastUsedWrites(update.mock.calls)).toBe(2);
+	});
+
+	it("writes on every verify when the interval is 0", async () => {
+		const { keys, key, update } = await trackedKeys(0);
+		await keys.verify(key);
+		await keys.verify(key);
+		expect(lastUsedWrites(update.mock.calls)).toBe(2);
+	});
+});
+
+describe("ApiKeyManager - implied scopes", () => {
+	it("applies the configured implications to record checks", async () => {
+		const keys = createKeys({
+			prefix: "sk_",
+			impliedScopes: { "manage:websites": ["delete:visitor_data"] },
+		});
+		const { record } = await keys.create({
+			ownerId: "user_1",
+			resources: { "website:site_1": ["manage:websites"] },
+		});
+
+		expect(
+			keys.checkResourceScope(
+				record,
+				"website",
+				"site_1",
+				"delete:visitor_data"
+			)
+		).toBe(true);
+		expect(keys.hasScope(record, "delete:visitor_data")).toBe(false);
+	});
+});
+
+describe("ApiKeyManager - key length guard", () => {
+	const OVERSIZED_LENGTH = 10_000;
+
+	it("rejects oversized keys without touching storage", async () => {
+		const storage = new MemoryStore();
+		const findByHash = vi.spyOn(storage, "findByHash");
+		const keys = createKeys({ prefix: "sk_", storage });
+
+		const result = await keys.verify(`sk_${"a".repeat(OVERSIZED_LENGTH)}`);
+
+		expect(result.errorCode).toBe(ApiKeyErrorCode.INVALID_FORMAT);
+		expect(findByHash).not.toHaveBeenCalled();
+	});
+
+	it("still accepts keys configured longer than the default limit", async () => {
+		const keys = createKeys({ prefix: "sk_", length: 600 });
+		const { key } = await keys.create({ ownerId: "user_1" });
+		expect((await keys.verify(key)).valid).toBe(true);
+	});
+});

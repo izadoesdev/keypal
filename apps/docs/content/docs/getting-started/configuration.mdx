@@ -36,6 +36,10 @@ const keys = createKeys({
   
   // Usage tracking
   autoTrackUsage: true,
+  usageTrackingInterval: 60, // seconds between lastUsedAt writes per key
+
+  // Scopes that grant other scopes
+  impliedScopes: { admin: ['read', 'write'] },
   
   // Audit logging
   auditLogs: true,
@@ -77,6 +81,11 @@ const keys = createKeys({
 ### Usage Tracking
 
 - **`autoTrackUsage`** (boolean, optional): Automatically update `lastUsedAt` on verify (default: `true`)
+- **`usageTrackingInterval`** (number, optional): Seconds between `lastUsedAt` writes for the same key in one process, so busy keys don't cost a write per request. `0` writes on every verify (default: `60`)
+
+### Scopes
+
+- **`impliedScopes`** (object, optional): Scopes that grant other scopes, applied transitively by `hasScope`, `hasAnyScope`, `hasAllScopes` and the `checkResource*` methods. Useful when you split a narrower scope out of a broad one and existing keys must keep access.
 
 ### Audit Logging
 

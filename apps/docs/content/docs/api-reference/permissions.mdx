@@ -46,6 +46,20 @@ if (keys.hasAllScopes(record, ['read', 'write'])) {
 
 **Returns**: `boolean`
 
+## Implied Scopes
+
+Scopes listed in `impliedScopes` grant other scopes in every check above and below, transitively:
+
+```typescript
+const keys = createKeys({
+  impliedScopes: { 'manage:websites': ['delete:visitor_data'] },
+})
+
+keys.hasScope({ ...record, scopes: ['manage:websites'] }, 'delete:visitor_data') // true
+```
+
+The standalone `hasScope`, `hasAnyScope` and `hasAllScopes` take the same map as `options.impliedScopes`.
+
 ## Resource Scope Checks
 
 ### checkResourceScope()

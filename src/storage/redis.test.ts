@@ -573,16 +573,38 @@ describe("RedisStore", () => {
 			expect(await store.findById(record.id)).not.toBeNull();
 		});
 
-		it("keeps a skipped key's index entry if the key then moves back", async () => {
-			const { record } = await keys.create({ ownerId: "owner_b" });
-			// A stale entry in A's index: the owner check skips the key...
-			await redis.sadd("apikey:owner:owner_a", record.id);
-			await store.deleteByOwner("owner_a");
-			// ...and when the key then moves to A, A's index still lists it.
-			await store.update(record.id, { ownerId: "owner_a" });
+		it("keeps a skipped key's index entry if it moves back before cleanup", async () => {
+			const { record: moved } = await keys.create({ ownerId: "owner_b" });
+			const { record: owned } = await keys.create({ ownerId: "owner_a" });
+			// A stale entry: A's index lists a key that B owns, so the owner check skips it.
+			await redis.sadd("apikey:owner:owner_a", moved.id);
 
-			expect(await store.findById(record.id)).not.toBeNull();
-			expect(await store.findByOwner("owner_a")).toHaveLength(1);
+			// Pause deleteByOwner after its owner-checked deletes, right before the
+			// cleanup pipeline runs, and move the skipped key to A in that gap.
+			const realPipeline = redis.pipeline.bind(redis);
+			let pipelinesInDelete = 0;
+			let armed = true;
+			const pipeline = vi.spyOn(redis, "pipeline").mockImplementation(((
+				...args: Parameters<typeof redis.pipeline>
+			) => {
+				const created = realPipeline(...args);
+				if (armed && ++pipelinesInDelete === 2) {
+					armed = false;
+					const exec = created.exec.bind(created);
+					created.exec = async () => {
+						await store.update(moved.id, { ownerId: "owner_a" });
+						return exec();
+					};
+				}
+				return created;
+			}) as typeof redis.pipeline);
+
+			await store.deleteByOwner("owner_a");
+			pipeline.mockRestore();
+
+			expect(await store.findById(owned.id)).toBeNull();
+			const ownedByA = (await store.findByOwner("owner_a")).map((r) => r.id);
+			expect(ownedByA).toEqual([moved.id]);
 		});
 
 		it("repairs a missing owner index entry when the owner update is repeated", async () => {

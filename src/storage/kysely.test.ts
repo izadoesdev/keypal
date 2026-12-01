@@ -118,7 +118,10 @@ describe("KyselyStore", () => {
 			// Another connection revokes inside an open transaction, holding the
 			// row lock while the usage write starts.
 			const locker = await pool.connect();
+			let committed = false;
 			try {
+				const lockerPid = (await locker.query("SELECT pg_backend_pid() AS pid"))
+					.rows[0]?.pid;
 				await locker.query("BEGIN");
 				await locker.query(
 					"UPDATE apikey SET metadata = metadata || $1::jsonb WHERE id = $2",
@@ -128,8 +131,10 @@ describe("KyselyStore", () => {
 				// Commit only once Postgres reports the usage write waiting on the lock.
 				let blocked = false;
 				for (let poll = 0; poll < LOCK_POLLS && !blocked; poll++) {
+					// Only a session blocked by this locker counts.
 					const { rows } = await pool.query(
-						"SELECT count(*)::int AS waiting FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND datname = current_database()"
+						"SELECT count(*)::int AS waiting FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))",
+						[lockerPid]
 					);
 					blocked = rows[0]?.waiting > 0;
 					if (!blocked) {
@@ -138,8 +143,12 @@ describe("KyselyStore", () => {
 				}
 				expect(blocked).toBe(true);
 				await locker.query("COMMIT");
+				committed = true;
 				await usage;
 			} finally {
+				if (!committed) {
+					await locker.query("ROLLBACK");
+				}
 				locker.release();
 			}
 

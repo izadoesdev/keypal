@@ -39,8 +39,8 @@ export type KyselyAdapterConfig = {
 	table: string;
 
 	/**
-	 * The database provider
-	 * Used for provider-specific optimizations
+	 * The database provider, detected from the Kysely dialect when omitted.
+	 * "mssql" is untested and its JSON-metadata updates aren't atomic.
 	 */
 	provider?: "pg" | "mysql" | "sqlite" | "mssql";
 
@@ -96,7 +96,8 @@ function detectProvider(db: Kysely<KyselyDB>): DatabaseProvider {
  * Create a Kysely storage adapter for API keys
  *
  * **Supports:**
- * - PostgreSQL, MySQL, SQLite, SQL Server
+ * - PostgreSQL, MySQL/MariaDB, SQLite (SQL Server is untested, and its
+ *   JSON-metadata updates are not safe against concurrent writes)
  * - Custom column names
  * - Custom table names
  * - Flattened metadata schema

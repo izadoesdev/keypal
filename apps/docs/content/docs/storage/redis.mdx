@@ -104,7 +104,7 @@ const keys = createKeys({
 ## Production Setup
 
 For production, consider:
-- Using Redis Sentinel or Cluster for high availability
+- Using Redis Sentinel for high availability (Redis Cluster isn't supported: the store updates several keys per call, which Cluster rejects when they live in different slots)
 - Setting up proper authentication (`password` option)
 - Configuring memory limits and eviction policies
 - Monitoring Redis performance and memory usage

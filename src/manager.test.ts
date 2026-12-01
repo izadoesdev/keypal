@@ -1486,6 +1486,43 @@ describe("ApiKeyManager - usage tracking", () => {
 		expect(lastUsedWrites(update.mock.calls)).toBe(TRACKED_LIMIT);
 	});
 
+	it("gives a slot freed by an expired retry to a new key when full", async () => {
+		const TRACKED_LIMIT = 10_000;
+		const RETRY_DELAY_MS = 5000;
+		const storage = new MemoryStore();
+		const keys = createKeys({ prefix: "sk_", storage });
+		const created = await Promise.all(
+			Array.from({ length: TRACKED_LIMIT + 1 }, () =>
+				keys.create({ ownerId: "user_1" })
+			)
+		);
+		const failingId = created[TRACKED_LIMIT / 2]?.record.id;
+		const save = storage.update.bind(storage);
+		const update = vi
+			.spyOn(storage, "update")
+			.mockImplementation((id, fields) =>
+				id === failingId
+					? Promise.reject(new Error("storage down"))
+					: save(id, fields)
+			);
+		const now = Date.now();
+		const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+		for (const { key } of created.slice(0, TRACKED_LIMIT)) {
+			await keys.verify(key);
+		}
+		await vi.waitFor(() =>
+			expect(lastUsedWrites(update.mock.calls)).toBe(TRACKED_LIMIT)
+		);
+
+		clock.mockReturnValue(now + RETRY_DELAY_MS + 1);
+		const newest = created[TRACKED_LIMIT];
+		if (newest) {
+			await keys.verify(newest.key);
+		}
+		clock.mockRestore();
+		expect(lastUsedWrites(update.mock.calls)).toBe(TRACKED_LIMIT + 1);
+	});
+
 	it("writes on every verify when the interval is 0", async () => {
 		const { keys, key, update } = await trackedKeys(0);
 		await keys.verify(key);

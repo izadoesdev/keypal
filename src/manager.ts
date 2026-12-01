@@ -84,6 +84,26 @@ export type VerifyOptions = {
 	skipTracking?: boolean;
 };
 
+/** Removes the expired entries at the front of a map ordered by time. */
+function dropExpired(times: Map<string, number>, now: number): void {
+	for (const [id, until] of times) {
+		if (until > now) {
+			return;
+		}
+		times.delete(id);
+	}
+}
+
+/** Sets an entry at the end, keeping a map ordered by insertion time. */
+function moveToEnd(
+	times: Map<string, number>,
+	id: string,
+	until: number
+): void {
+	times.delete(id);
+	times.set(id, until);
+}
+
 export class ApiKeyManager {
 	private readonly config: Config;
 	private readonly maxKeyLength: number;
@@ -96,8 +116,14 @@ export class ApiKeyManager {
 	private readonly redisStore?: RedisStore;
 	private readonly autoTrackUsage: boolean;
 	private readonly usageTrackingIntervalMs: number;
-	/** Key id → time before which lastUsedAt is not written again. */
+	/**
+	 * Key id → time before which lastUsedAt is not written again. Writes and
+	 * failed-write retries use fixed delays, so keeping them in separate maps
+	 * keeps each ordered by time and cleanup only touches the front. A key is
+	 * in at most one of them.
+	 */
 	private readonly usageWrittenUntil = new Map<string, number>();
+	private readonly usageRetryAfter = new Map<string, number>();
 	private readonly auditLogsEnabled: boolean;
 	private readonly defaultContext?: ActionContext;
 	private readonly impliedScopes?: ScopeCheckOptions["impliedScopes"];
@@ -489,20 +515,23 @@ export class ApiKeyManager {
 	 */
 	private trackUsage(id: string): void {
 		const now = Date.now();
-		if ((this.usageWrittenUntil.get(id) ?? 0) > now) {
+		const blockedUntil =
+			this.usageWrittenUntil.get(id) ?? this.usageRetryAfter.get(id) ?? 0;
+		if (blockedUntil > now) {
 			return;
 		}
-		if (this.usageTrackingIntervalMs > 0) {
-			this.dropExpiredUsageDeadlines(now);
-			if (
-				!this.usageWrittenUntil.has(id) &&
-				this.usageWrittenUntil.size >= MAX_TRACKED_USAGE_KEYS
-			) {
+		const interval = this.usageTrackingIntervalMs;
+		if (interval > 0) {
+			dropExpired(this.usageWrittenUntil, now);
+			dropExpired(this.usageRetryAfter, now);
+			const isTracked =
+				this.usageWrittenUntil.has(id) || this.usageRetryAfter.has(id);
+			const tracked = this.usageWrittenUntil.size + this.usageRetryAfter.size;
+			if (!isTracked && tracked >= MAX_TRACKED_USAGE_KEYS) {
 				return;
 			}
-			// Re-inserting keeps the map ordered by deadline, oldest first.
-			this.usageWrittenUntil.delete(id);
-			this.usageWrittenUntil.set(id, now + this.usageTrackingIntervalMs);
+			this.usageRetryAfter.delete(id);
+			moveToEnd(this.usageWrittenUntil, id, now + interval);
 		}
 		const deadline = this.usageWrittenUntil.get(id);
 		this.updateLastUsed(id).catch((error) => {
@@ -512,24 +541,15 @@ export class ApiKeyManager {
 				deadline !== undefined &&
 				this.usageWrittenUntil.get(id) === deadline
 			) {
-				this.usageWrittenUntil.set(
+				this.usageWrittenUntil.delete(id);
+				moveToEnd(
+					this.usageRetryAfter,
 					id,
-					Date.now() +
-						Math.min(this.usageTrackingIntervalMs, USAGE_RETRY_DELAY_MS)
+					Date.now() + Math.min(interval, USAGE_RETRY_DELAY_MS)
 				);
 			}
 			logger.error("Failed to track usage:", error);
 		});
-	}
-
-	/** Drops expired deadlines from the front of the deadline-ordered map. */
-	private dropExpiredUsageDeadlines(now: number): void {
-		for (const [id, until] of this.usageWrittenUntil) {
-			if (until > now) {
-				return;
-			}
-			this.usageWrittenUntil.delete(id);
-		}
 	}
 
 	async updateLastUsed(id: string): Promise<void> {

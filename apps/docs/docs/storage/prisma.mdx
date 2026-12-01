@@ -1,117 +1,106 @@
 ---
 title: Prisma
-description: Prisma storage adapter
-icon: Database
+description: Store keys in PostgreSQL through Prisma
 ---
 
-Store API keys using Prisma. Works with any database that Prisma supports, including PostgreSQL, MySQL, SQLite, MongoDB, and more.
+`PrismaStore` keeps keys in a model in your Prisma schema, through the Prisma Client your app already has. Use it with PostgreSQL: its owner and tag queries use Prisma's PostgreSQL JSON filters (`path: ['ownerId']`, `array_contains`), and keypal tests it only on PostgreSQL. For MySQL, MariaDB or SQLite, use [Drizzle](/storage/drizzle) or [Kysely](/storage/kysely).
 
-## Installation
+## Install
 
-```bash
-npm install @prisma/client prisma
+```package-install
+keypal @prisma/client
 ```
 
-## Prisma Schema
+keypal works with Prisma 6.
 
-Add the API key model to your `schema.prisma`:
+## Model
 
-```prisma
+Add a model with `id`, a unique `keyHash`, and a `Json` field for every other value:
+
+```prisma prisma/schema.prisma
 model ApiKey {
-  id       String @id @default(cuid())
+  id       String @id
   keyHash  String @unique
   metadata Json
 
-  @@index([keyHash])
   @@map("api_keys")
 }
 ```
 
-Generate the Prisma client:
-
-```bash
-bunx prisma generate
-```
+`keyHash` must be `@unique`: keypal finds keys with `findUnique` on it. Then run `prisma migrate dev` (or `prisma db push`) and `prisma generate`.
 
 ## Setup
 
-```typescript
+```ts
 import { PrismaClient } from '@prisma/client'
-import { PrismaStore } from 'keypal/prisma'
 import { createKeys } from 'keypal'
+import { PrismaStore } from 'keypal/prisma'
 
 const prisma = new PrismaClient()
 
 const keys = createKeys({
-  prefix: 'sk_prod_',
+  prefix: 'sk_',
   storage: new PrismaStore({ prisma, model: 'apiKey' }),
-  cache: true,
 })
 ```
 
-## How It Works
+`model` is the property on the client, which is the model name in camelCase: `model ApiKey` is `prisma.apiKey`, so pass `'apiKey'`. keypal throws at startup if the client has no such model.
 
-The Prisma adapter:
-- Uses your existing Prisma client instance
-- Stores metadata as JSON in the `metadata` field
-- Leverages Prisma's type-safe queries
-- Works with Prisma migrations and tooling
+## Options
 
-## Model Name
+| Option | Type | Description |
+| --- | --- | --- |
+| `prisma` | `PrismaClient` | Your Prisma Client |
+| `model` | string | The client property for the API key model |
+| `auditLogModel` | string | Enables audit log storage |
+| `schema` | object | Field names; see below |
+| `debugLogs` | boolean | Logs every storage call |
 
-The `model` parameter should match your Prisma model name (case-sensitive):
+## Field names
 
-```typescript
+If your model names the fields differently, map them with `schema.apiKeyColumns`. The names are Prisma field names, not database column names:
+
+```ts
 const store = new PrismaStore({
   prisma,
-  model: 'ApiKey', // Must match your Prisma model name
+  model: 'apiKey',
+  schema: { apiKeyColumns: { keyHash: 'hash', metadata: 'data' } },
 })
 ```
 
-## Migrations
+`schema.flattenMetadata` (one field per value instead of the `Json` field) exists for Prisma too, but keypal doesn't test it with Prisma. Prefer the `Json` field.
 
-Create and apply migrations using Prisma Migrate:
+## Audit logs
 
-```bash
-bunx prisma migrate dev
-```
+Add a log model, pass `auditLogModel`, and turn on `auditLogs` to store [audit logs](/concepts/audit-logging):
 
-## Unique Features
+```prisma prisma/schema.prisma
+model ApiKeyLog {
+  id        String @id
+  keyId     String
+  ownerId   String
+  action    String
+  timestamp String
+  data      Json?
 
-**Works with any Prisma-supported database**: PostgreSQL, MySQL, SQLite, MongoDB, SQL Server, CockroachDB, and more.
-
-**Use Prisma queries directly**: Query your API keys using Prisma's query API:
-
-```typescript
-// Query keys directly with Prisma
-const expiredKeys = await prisma.apiKey.findMany({
-  where: {
-    metadata: {
-      path: ['expiresAt'],
-      not: null,
-    },
-  },
-})
-```
-
-**Prisma Studio**: View and edit keys using Prisma Studio:
-
-```bash
-bunx prisma studio
-```
-
-**Relations**: You can add relations to your ApiKey model:
-
-```prisma
-model ApiKey {
-  id       String @id @default(cuid())
-  keyHash  String @unique
-  metadata Json
-  userId   String
-  user     User   @relation(fields: [userId], references: [id])
-
-  @@index([keyHash])
-  @@map("api_keys")
+  @@index([ownerId])
+  @@map("api_key_logs")
 }
 ```
 
+```ts
+const keys = createKeys({
+  prefix: 'sk_',
+  auditLogs: true,
+  storage: new PrismaStore({ prisma, model: 'apiKey', auditLogModel: 'apiKeyLog' }),
+})
+```
+
+`timestamp` holds an ISO string, which sorts and compares correctly as text. Rename fields with `schema.auditLogColumns`.
+
+## Behavior
+
+- **Updates** compare and set: keypal writes the new `metadata` only if the stored value hasn't changed since it read it, and retries up to five times before throwing. A background `lastUsedAt` write can't undo a concurrent revoke.
+- **If the database rejects JSON equality filters**, keypal falls back to a plain read-then-write update for the rest of the process. Two updates at the same moment can then overwrite each other.
+- **Deleting a missing key** is a no-op, not an error.
+- **Caching** saves nothing here; leave `cache` off. See [Caching](/concepts/caching).

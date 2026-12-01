@@ -1,114 +1,80 @@
 ---
 title: Utilities
-description: Helper methods and utilities
-icon: Wrench
+description: Manager helpers for extracting, generating and hashing keys and clearing the cache
 ---
 
-Helper methods for working with API keys.
+These methods use the manager's configured `prefix`, `length`, `alphabet`, `algorithm`, `salt` and header settings. For the same helpers without a manager, see [Standalone functions](/utilities/standalone-functions).
 
-## Key Detection
-
-### hasKey()
-
-Check if headers contain an API key.
+## extractKey()
 
 ```typescript
-if (keys.hasKey(request.headers)) {
-  const key = keys.extractKey(request.headers)
-}
+extractKey(
+  headers: Record<string, string | undefined> | Headers,
+  options?: { headerNames?: string[]; extractBearer?: boolean; prefix?: string }
+): string | null
 ```
 
-**Returns**: `boolean`
+Returns the key from the request headers, or `null`. Options default to the manager's `headerNames`, `extractBearer` and `prefix`.
 
-### extractKey()
-
-Extract API key from headers.
+- Headers are checked in `headerNames` order; names match case-insensitively. Values are trimmed and empty values skipped.
+- With `extractBearer`, `Bearer <token>` yields `<token>`; a bare `Bearer` is skipped. A value starting with `prefix` is returned as is, even if the prefix starts with "bearer".
+- With a `prefix`, the first value that starts with it wins. If none does, the first non-empty value is returned, and verify then rejects it with `INVALID_FORMAT`.
 
 ```typescript
-const key = keys.extractKey(request.headers)
-// Returns: string | null
+// prefix: 'sk_'
+keys.extractKey({ authorization: 'Basic dXNlcjpwYXNz', 'x-api-key': 'sk_abc' })
+// 'sk_abc'
 ```
 
-**Returns**: `string | null`
-
-## Key Generation
-
-### generateKey()
-
-Generate a new key without saving it.
+## hasKey()
 
 ```typescript
-const newKey = keys.generateKey()
-// Returns: 'sk_abc123xyz456...'
+hasKey(
+  headers: Record<string, string | undefined> | Headers,
+  options?: { headerNames?: string[]; extractBearer?: boolean; prefix?: string }
+): boolean
 ```
 
-**Returns**: `string`
+`true` when `extractKey` returns a key. It doesn't verify the key.
 
-### hashKey()
-
-Hash a key (useful for custom storage implementations).
+## generateKey()
 
 ```typescript
-const hash = keys.hashKey('sk_abc123')
+generateKey(): string
 ```
 
-**Returns**: `string`
+Returns a new key (`prefix` + `length` random characters from `alphabet`) without saving it. Use [`create()`](/api-reference/key-management) to issue a key.
 
-### validateKey()
-
-Validate a key against a stored hash.
+## hashKey()
 
 ```typescript
-const isValid = keys.validateKey('sk_abc123', storedHash)
+hashKey(key: string): string
 ```
 
-**Returns**: `boolean`
+Returns the hex hash that storage keeps for `key`, using the configured `algorithm` and `salt`. Use it to look a key up with `findByHash`, or to hash keys you import into a custom table.
 
-## Cache Management
+:::note
+The manager hashes the configured `salt` with SHA-256 before using it, so the standalone `hashKey(key, { salt })` gives a different hash. Use the manager's method when a salt is set.
+:::
 
-### invalidateCache()
-
-Manually invalidate a cached key.
+## validateKey()
 
 ```typescript
-await keys.invalidateCache(keyHash)
+validateKey(key: string, storedHash: string): boolean
 ```
 
-**Returns**: `Promise<void>`
+Hashes `key` with the manager's settings and compares it to `storedHash` in constant time. It only compares hashes; it doesn't read storage or check revocation, expiry or `enabled`.
 
-## Standalone Functions
-
-These functions can be used without a manager instance:
+## invalidateCache()
 
 ```typescript
-import {
-  isExpired,
-  getExpirationTime,
-  extractKeyFromHeaders,
-  hasApiKey,
-  hasScope,
-  hasAnyScope,
-  hasAllScopes,
-} from 'keypal'
-
-// Check expiration
-const expired = isExpired('2025-12-31T00:00:00.000Z')
-const expirationDate = getExpirationTime('2025-12-31T00:00:00.000Z') // Date | null
-
-// Extract key from headers
-const key = extractKeyFromHeaders(request.headers, {
-  headerNames: ['x-api-key'],
-  extractBearer: true,
-})
-
-// Check if headers have API key
-if (hasApiKey(request.headers)) {
-  const key = extractKeyFromHeaders(request.headers)
-}
-
-// Check scopes (for plain scope arrays, not records)
-const hasWrite = hasScope(['read', 'write'], 'write')
-const hasAny = hasAnyScope(['read', 'write'], ['admin', 'write'])
-const hasAll = hasAllScopes(['read', 'write'], ['read', 'write'])
+invalidateCache(keyHash: string): Promise<void>
 ```
 
+Removes the cache entry for a key hash. Does nothing without a cache. Unlike the internal clears, a cache error is thrown.
+
+`revoke`, `rotate`, `enable`, `disable` and failed verifies already clear the entry, and verify re-reads the record on every call, so you need this only after changing a key's stored hash outside keypal. See [Caching](/concepts/caching).
+
+```typescript
+await keys.invalidateCache(keys.hashKey(oldKey))
+```

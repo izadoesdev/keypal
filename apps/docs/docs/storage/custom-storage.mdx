@@ -1,137 +1,137 @@
 ---
-title: Custom Storage
-description: Implement your own storage adapter
-icon: Code
+title: Custom storage
+description: Verify keys in a table you already have, or write your own adapter
 ---
 
-Implement your own storage adapter by implementing the `Storage` interface.
+There are two ways to plug in your own storage:
 
-## Storage Interface
+- **A key lookup** (`{ findByHash, update? }`) when you already have an API keys table and only need `verify`. Your code keeps creating and revoking keys.
+- **A full `Storage`** when you want keypal to manage keys (create, revoke, rotate, list) in a store keypal has no adapter for.
 
-```typescript
-import type { Storage } from 'keypal'
-import type { ApiKeyRecord, ApiKeyMutableFields } from 'keypal'
-import type { AuditLog, AuditLogQuery, AuditLogStats } from 'keypal'
+## Verify keys in your own table
 
-const customStorage: Storage = {
-  // Required methods
-  save: async (record: ApiKeyRecord): Promise<void> => {
-    // Save the API key record
-  },
+Pass an object with `findByHash` as `storage`. `verify` runs all of keypal's checks against the rows it returns (key extraction, prefix and length, hashing, revoked, expired, disabled, usage tracking) and returns your row with its own type.
 
-  findByHash: async (keyHash: string): Promise<ApiKeyRecord | null> => {
-    // Find a key by its hash
-  },
-
-  findById: async (id: string): Promise<ApiKeyRecord | null> => {
-    // Find a key by its ID
-  },
-
-  findByOwner: async (ownerId: string): Promise<ApiKeyRecord[]> => {
-    // Find all keys for an owner
-  },
-
-  findByTag: async (tag: string, ownerId?: string): Promise<ApiKeyRecord[]> => {
-    // Find keys by tag
-  },
-
-  findByTags: async (tags: string[], ownerId?: string): Promise<ApiKeyRecord[]> => {
-    // Find keys by tags
-  },
-
-  update: async (id: string, fields: Partial<ApiKeyMutableFields>): Promise<void> => {
-    // Write only the given fields, without overwriting concurrent changes to others
-  },
-
-  delete: async (id: string): Promise<void> => {
-    // Delete a key
-  },
-
-  deleteByOwner: async (ownerId: string): Promise<void> => {
-    // Delete all keys for an owner
-  },
-
-  // Optional audit logging methods
-  saveLog: async (log: AuditLog): Promise<void> => {
-    // Save an audit log entry
-  },
-
-  findLogs: async (query: AuditLogQuery): Promise<AuditLog[]> => {
-    // Query audit logs
-  },
-
-  countLogs: async (query: AuditLogQuery): Promise<number> => {
-    // Count audit logs
-  },
-
-  deleteLogs: async (query: AuditLogQuery): Promise<number> => {
-    // Delete audit logs
-  },
-
-  getLogStats: async (ownerId: string): Promise<AuditLogStats> => {
-    // Get audit log statistics
-  },
-}
-```
-
-## Usage
-
-```typescript
+```ts
+import { eq } from 'drizzle-orm'
 import { createKeys } from 'keypal'
+import { db } from './db'
+import { apiKeys } from './db/schema'
 
 const keys = createKeys({
   prefix: 'sk_',
-  storage: customStorage,
+  storage: {
+    findByHash: async (keyHash: string) =>
+      (await db.query.apiKeys.findFirst({ where: eq(apiKeys.keyHash, keyHash) })) ?? null,
+    // Optional: lets keypal record when a key was last used
+    update: async (id: string, { lastUsedAt }: { lastUsedAt: string }) => {
+      await db.update(apiKeys).set({ lastUsedAt: new Date(lastUsedAt) }).where(eq(apiKeys.id, id))
+    },
+  },
+})
+
+const result = await keys.verify(request.headers)
+if (result.valid && result.record) {
+  result.record.organizationId // a column from your table
+}
+```
+
+Rows need these fields. The rest of the row is passed through untouched.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `id` | `string` | Passed to `update` |
+| `keyHash` | `string` | The hash `keys.hashKey(key)` produced |
+| `enabled` | `boolean \| null`, optional | `false` fails with `DISABLED` |
+| `expiresAt` | `Date \| string \| null`, optional | A past date fails with `EXPIRED` |
+| `revokedAt` | `Date \| string \| null`, optional | Any value fails with `REVOKED` |
+
+The lookup methods:
+
+| Method | Required | What it does |
+| --- | --- | --- |
+| `findByHash(keyHash)` | Yes | Returns the row with that hash, or `null` |
+| `update(id, { lastUsedAt })` | No | Receives usage writes, at most once per key per `usageTrackingInterval` (60 seconds by default). `lastUsedAt` is an ISO string. Without it, usage tracking is off. |
+| `findById(id)` | No | Lets the [key cache](/concepts/caching) re-read a key by id. Without it, the cache is skipped. With a SQL table the cache saves nothing, so you rarely need this. |
+
+To issue a key, use the same manager so the hash matches what `verify` computes (same algorithm and salt):
+
+```ts
+const key = keys.generateKey() // show this to the user once
+await db.insert(apiKeys).values({
+  id: crypto.randomUUID(),
+  keyHash: keys.hashKey(key),
+  organizationId,
 })
 ```
 
-## Example: MongoDB Storage
+In this mode keypal doesn't own your table: `create`, `revoke`, `rotate`, `list`, `enable`, `disable` and the audit log methods throw `STORAGE_NOT_SUPPORTED`. Scope checks such as `keys.hasScope(record, 'read')` work on your rows if they have `scopes` and `resources`.
 
-```typescript
-import { MongoClient } from 'mongodb'
-import type { Storage, ApiKeyRecord } from 'keypal'
+## Write a full storage adapter
 
-class MongoDBStorage implements Storage {
-  private collection
+A full adapter implements the `Storage` type from `keypal`. keypal treats any object with a `save` method as a full adapter.
 
-  constructor(client: MongoClient) {
-    this.collection = client.db('myapp').collection('api_keys')
-  }
+```ts
+import type {
+  ApiKeyMutableFields,
+  ApiKeyRecord,
+  AuditLog,
+  AuditLogQuery,
+  AuditLogStats,
+} from 'keypal'
 
-  async save(record: ApiKeyRecord): Promise<void> {
-    await this.collection.insertOne(record)
-  }
+type Storage = {
+  save(record: ApiKeyRecord): Promise<void>
+  findByHash(keyHash: string): Promise<ApiKeyRecord | null>
+  findById(id: string): Promise<ApiKeyRecord | null>
+  findByOwner(ownerId: string): Promise<ApiKeyRecord[]>
+  findByTags(tags: string[], ownerId?: string): Promise<ApiKeyRecord[]>
+  findByTag(tag: string, ownerId?: string): Promise<ApiKeyRecord[]>
+  update(id: string, fields: Partial<ApiKeyMutableFields>): Promise<void>
+  delete(id: string): Promise<void>
+  deleteByOwner(ownerId: string): Promise<void>
 
-  async findByHash(keyHash: string): Promise<ApiKeyRecord | null> {
-    return await this.collection.findOne({ keyHash })
-  }
+  // Optional: audit logs
+  saveLog?(log: AuditLog): Promise<void>
+  findLogs?(query: AuditLogQuery): Promise<AuditLog[]>
+  countLogs?(query: AuditLogQuery): Promise<number>
+  deleteLogs?(query: AuditLogQuery): Promise<number>
+  getLogStats?(ownerId: string): Promise<AuditLogStats>
+}
+```
 
-  async findById(id: string): Promise<ApiKeyRecord | null> {
-    return await this.collection.findOne({ id })
-  }
+Then pass an instance as `storage`:
 
-  async findByOwner(ownerId: string): Promise<ApiKeyRecord[]> {
-    return await this.collection
-      .find({ 'metadata.ownerId': ownerId })
-      .toArray()
-  }
+```ts
+import { createKeys, type Storage } from 'keypal'
 
-  // ... implement other methods
+class MyStore implements Storage {
+  // ...
 }
 
-const client = new MongoClient(process.env.MONGODB_URI!)
-await client.connect()
-
-const keys = createKeys({
-  prefix: 'sk_',
-  storage: new MongoDBStorage(client),
-})
+const keys = createKeys({ prefix: 'sk_', storage: new MyStore() })
 ```
 
-## Best Practices
+### What each method must do
 
-1. **Index key fields**: Create indexes on `keyHash` and `metadata.ownerId` for performance
-2. **Handle errors**: Properly handle and throw errors for failed operations
-3. **Use transactions**: When possible, use transactions for atomic operations
-4. **Implement audit logging**: If you need audit logs, implement the optional methods
+The built-in stores all follow these rules, and keypal relies on them.
 
+- **`save`** stores a new record. Reject a duplicate `id` or `keyHash`.
+- **`findByHash`, `findById`** return `null` when nothing matches.
+- **`findByTags`** returns keys with any of the tags. Tags are case-insensitive: store them lowercase and lowercase the query. When `ownerId` is given, return only that owner's keys. `findByTag` is the one-tag case.
+- **`update`** writes only the fields it is given and throws if the key doesn't exist. A field present with the value `undefined` is cleared. The write must not overwrite changes to other fields made at the same moment: keypal writes `lastUsedAt` in the background, and a read-then-write of the whole record could undo a revoke that landed in between. Use a single partial update, a compare-and-set, or a transaction.
+- **`delete`** does nothing if the key doesn't exist.
+- **`deleteByOwner`** deletes every key of that owner.
+
+`ApiKeyRecord` has `id`, `keyHash` and `ownerId`, plus the optional `name`, `description`, `scopes`, `resources`, `tags`, `enabled`, `expiresAt`, `revokedAt`, `lastUsedAt`, `createdAt` and `rotatedTo`. `ApiKeyMutableFields` is every field except `id` and `keyHash`.
+
+### Audit log methods
+
+The audit log methods are optional. With `auditLogs: true`, keypal calls `saveLog` on every create, revoke, rotate, enable and disable if your store has it, and skips logging if it doesn't. The query methods (`getLogs`, `countLogs`, `deleteLogs`, `getLogStats` on the manager) throw `STORAGE_NOT_SUPPORTED` when the matching store method is missing.
+
+- **`findLogs`** returns entries newest first, applying `limit` (default 100) and `offset`. Filters combine with AND. An empty-string `keyId` or `ownerId` is a real filter, not "any".
+- **`countLogs`** counts the same matches without paging.
+- **`deleteLogs`** deletes matches and returns how many. A query with no filters must delete nothing and return 0.
+- **`getLogStats`** returns `{ total, byAction, lastActivity }` for one owner.
+
+`startDate` and `endDate` are inclusive ISO timestamps.

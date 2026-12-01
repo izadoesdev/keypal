@@ -1,0 +1,212 @@
+---
+import CodeBlock from "blume/components/content/CodeBlock.astro";
+import PageLayout from "blume/components/layout/PageLayout.astro";
+import data from "blume:data";
+
+const { config } = data;
+const pageTitle = "keypal — API keys for TypeScript";
+
+const example = `import { createKeys } from "keypal";
+import { RedisStore } from "keypal/redis";
+
+const keys = createKeys({
+  prefix: "sk_live_",
+  storage: new RedisStore({ client: redis }),
+});
+
+// Show \`key\` once. keypal stores only its hash.
+const { key } = await keys.create({
+  ownerId: "user_123",
+  scopes: ["read", "write"],
+});
+
+// Reads Authorization: Bearer … or x-api-key
+const record = await keys.verifyFromHeaders(req.headers);
+if (!record) return unauthorized();
+if (!keys.hasScope(record, "write")) return forbidden();`;
+
+const features = [
+  {
+    title: "Only hashes are stored",
+    body: "Keys are hashed with SHA-256 or SHA-512 and an optional salt, and checked with a timing-safe comparison.",
+  },
+  {
+    title: "Reads keys from requests",
+    body: "verify takes a key or the request headers: Authorization Bearer, x-api-key, or headers you name.",
+  },
+  {
+    title: "Scopes per key and resource",
+    body: "Grant scopes globally or for one resource, and let a broad scope imply narrower ones.",
+  },
+  {
+    title: "The whole lifecycle",
+    body: "Expire, disable, rotate, and revoke keys. A revoked key stops working on every server at once.",
+  },
+  {
+    title: "Storage you already run",
+    body: "Memory, Redis, Drizzle, Kysely, or Prisma — or verify keys kept in your own table.",
+  },
+  {
+    title: "Audit logs when you want them",
+    body: "Record who created, rotated, or revoked each key, and query the history later.",
+  },
+];
+
+const adapters = [
+  { name: "Memory", path: "keypal/memory", href: "/docs/storage/memory" },
+  { name: "Redis", path: "keypal/redis", href: "/docs/storage/redis" },
+  { name: "Drizzle", path: "keypal/drizzle", href: "/docs/storage/drizzle" },
+  { name: "Kysely", path: "keypal/kysely", href: "/docs/storage/kysely" },
+  { name: "Prisma", path: "keypal/prisma", href: "/docs/storage/prisma" },
+  { name: "Your own", path: "implements Storage", href: "/docs/storage/custom-storage" },
+];
+---
+
+<PageLayout
+  analytics={config.analytics}
+  banner={config.banner}
+  favicon={config.favicon}
+  fontCssVars={data.fontCssVars}
+  logo={config.logo}
+  navigation={data.navigation}
+  ogEnabled={config.og.enabled}
+  page={{ description: config.description, route: "/", title: pageTitle }}
+  searchEnabled={config.search.enabled}
+  site={{ description: config.description, title: config.title }}
+  siteUrl={config.site}
+  themeMode={config.theme.mode}
+>
+  <div class="mx-auto w-full max-w-5xl px-4 sm:px-6">
+    <section class="grid gap-12 pt-16 pb-20 sm:pt-24 lg:grid-cols-[minmax(0,5fr)_minmax(0,6fr)] lg:items-center lg:gap-14">
+      <div>
+        <p class="font-mono text-muted-foreground text-xs uppercase tracking-[0.18em]">
+          Open source · MIT
+        </p>
+        <h1 class="mt-5 font-display font-semibold text-4xl text-foreground leading-[1.05] sm:text-5xl">
+          API keys for TypeScript.
+        </h1>
+        <p class="mt-5 max-w-md text-base text-muted-foreground leading-relaxed sm:text-lg">
+          Create, verify, scope, rotate, and revoke API keys, stored in Redis or
+          the database you already use.
+        </p>
+        <div class="mt-8 flex flex-wrap items-center gap-3">
+          <a
+            class="inline-flex h-10 items-center rounded-blume bg-foreground px-5 font-medium text-background text-sm transition-opacity hover:opacity-85"
+            href="/docs/getting-started/quick-start"
+          >
+            Get started
+          </a>
+          <a
+            class="inline-flex h-10 items-center rounded-blume border border-border px-5 font-medium text-foreground text-sm transition-colors hover:bg-muted"
+            href="https://github.com/izadoesdev/keypal"
+            rel="noopener noreferrer"
+            target="_blank"
+          >
+            GitHub
+          </a>
+        </div>
+        <button
+          aria-label="Copy install command"
+          class="group mt-8 inline-flex items-center gap-3 rounded-blume border border-border bg-muted/60 px-4 py-2.5 font-mono text-foreground text-sm transition-colors hover:bg-muted"
+          data-copy="npm install keypal"
+          type="button"
+        >
+          <span class="text-muted-foreground">$</span>
+          <span>npm install keypal</span>
+          <span class="text-muted-foreground text-xs group-data-[copied]:text-accent" data-copy-label>
+            Copy
+          </span>
+        </button>
+      </div>
+      <div class="min-w-0 [&_pre]:text-[13px]">
+        <CodeBlock code={example} lang="ts" title="api.ts" />
+      </div>
+    </section>
+
+    <section class="border-border border-t py-16 sm:py-20">
+      <h2 class="font-display font-semibold text-2xl text-foreground">What it handles</h2>
+      <div class="mt-10 grid gap-x-10 gap-y-9 sm:grid-cols-2 lg:grid-cols-3">
+        {
+          features.map((feature) => (
+            <div>
+              <h3 class="font-medium text-foreground">{feature.title}</h3>
+              <p class="mt-2 text-muted-foreground text-sm leading-relaxed">{feature.body}</p>
+            </div>
+          ))
+        }
+      </div>
+    </section>
+
+    <section class="border-border border-t py-16 sm:py-20">
+      <div class="flex flex-wrap items-end justify-between gap-4">
+        <div>
+          <h2 class="font-display font-semibold text-2xl text-foreground">Storage adapters</h2>
+          <p class="mt-2 max-w-lg text-muted-foreground text-sm leading-relaxed">
+            The core has no storage dependencies. Install the client for the adapter you
+            import, and nothing else.
+          </p>
+        </div>
+        <a class="text-accent text-sm hover:underline" href="/docs/storage/overview">
+          Compare adapters →
+        </a>
+      </div>
+      <div class="mt-8 grid grid-cols-2 gap-px overflow-hidden rounded-blume border border-border bg-border sm:grid-cols-3">
+        {
+          adapters.map((adapter) => (
+            <a class="bg-background p-5 transition-colors hover:bg-muted" href={adapter.href}>
+              <span class="block font-medium text-foreground">{adapter.name}</span>
+              <span class="mt-1 block font-mono text-muted-foreground text-xs">{adapter.path}</span>
+            </a>
+          ))
+        }
+      </div>
+    </section>
+
+    <section class="border-border border-t py-16 sm:py-20">
+      <div class="flex flex-col items-start justify-between gap-6 sm:flex-row sm:items-center">
+        <div>
+          <h2 class="font-display font-semibold text-2xl text-foreground">Start in a few minutes</h2>
+          <p class="mt-2 text-muted-foreground text-sm">
+            Install the package, create a key, and verify your first request.
+          </p>
+        </div>
+        <a
+          class="inline-flex h-10 shrink-0 items-center rounded-blume bg-foreground px-5 font-medium text-background text-sm transition-opacity hover:opacity-85"
+          href="/docs"
+        >
+          Read the docs
+        </a>
+      </div>
+    </section>
+  </div>
+
+  <footer class="border-border border-t" slot="footer">
+    <div class="mx-auto flex w-full max-w-5xl flex-wrap items-center justify-between gap-4 px-4 py-8 text-muted-foreground text-sm sm:px-6">
+      <span>keypal · MIT licensed</span>
+      <nav class="flex gap-5">
+        <a class="hover:text-foreground" href="/docs">Docs</a>
+        <a class="hover:text-foreground" href="https://github.com/izadoesdev/keypal" rel="noopener noreferrer" target="_blank">GitHub</a>
+        <a class="hover:text-foreground" href="https://www.npmjs.com/package/keypal" rel="noopener noreferrer" target="_blank">npm</a>
+      </nav>
+    </div>
+  </footer>
+</PageLayout>
+
+<script>
+  for (const button of document.querySelectorAll<HTMLButtonElement>("[data-copy]")) {
+    button.addEventListener("click", async () => {
+      const label = button.querySelector("[data-copy-label]");
+      try {
+        await navigator.clipboard.writeText(button.dataset.copy ?? "");
+        button.dataset.copied = "";
+        if (label) label.textContent = "Copied";
+        setTimeout(() => {
+          delete button.dataset.copied;
+          if (label) label.textContent = "Copy";
+        }, 1600);
+      } catch {
+        if (label) label.textContent = "Copy failed";
+      }
+    });
+  }
+</script>

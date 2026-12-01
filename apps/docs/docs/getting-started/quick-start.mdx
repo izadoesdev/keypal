@@ -1,54 +1,123 @@
 ---
-title: Quick Start
-description: Get started with keypal in minutes
-icon: Rocket
+title: Quick start
+description: Create an API key and verify your first request.
 ---
 
-Get up and running with keypal in just a few minutes.
+This page takes you from a new project to a request that keypal has authenticated. The examples use the Fetch API's `Request`, which Hono, Next.js route handlers, Bun, Deno, and Cloudflare Workers all hand you. `verify` also takes a plain header object or the key as a string.
 
-## Basic Setup
+<Steps>
+<Step title="Create a manager">
 
-```typescript
+`createKeys` returns the manager you create and verify keys with. Make one per process and share it.
+
+```ts keys.ts
 import { createKeys } from 'keypal'
+import Redis from 'ioredis'
 
-const keys = createKeys({
-  prefix: 'sk_',
-  cache: true,
+export const keys = createKeys({
+  prefix: 'sk_live_',
+  salt: process.env.API_KEY_SALT,
+  storage: 'redis',
+  redis: new Redis(), // localhost:6379; pass a URL or options for other servers
 })
 ```
 
-## Create Your First API Key
+The prefix is added to every key and lets keypal reject keys without it before touching storage. The salt is mixed into every hash; keep it secret and never change it, because existing keys stop matching. To try keypal without Redis, leave out `storage` and `redis` and keys are kept in memory. For SQL databases, see [Storage](/storage/overview).
 
-```typescript
+</Step>
+<Step title="Create a key">
+
+```ts
+import { keys } from './keys'
+
 const { key, record } = await keys.create({
   ownerId: 'user_123',
-  scopes: ['read', 'write'],
+  name: 'CI deploys',
+  scopes: ['deploy'],
+})
+```
+
+`key` is the secret: `sk_live_` followed by 32 random characters. Show it to the user once; keypal stores only its hash and cannot show it again. `record` is what was stored: its `id`, `ownerId`, `scopes`, and the other fields described in [API keys](/concepts/api-keys).
+
+</Step>
+<Step title="Verify a request">
+
+Clients send the key in `Authorization: Bearer <key>` or `x-api-key: <key>`. Pass the request's headers to `verify`:
+
+```ts
+import { keys } from './keys'
+
+export async function handler(request: Request) {
+  const result = await keys.verify(request.headers)
+
+  if (!result.record) {
+    return Response.json(
+      { error: result.error, code: result.errorCode },
+      { status: 401 }
+    )
+  }
+
+  return Response.json({ owner: result.record.ownerId })
+}
+```
+
+`record` is set only when `valid` is `true`. Otherwise `errorCode` says why: `MISSING_KEY`, `INVALID_FORMAT`, `INVALID_KEY`, `REVOKED`, `EXPIRED`, or `DISABLED`. See [Error handling](/utilities/error-handling) for mapping them to responses.
+
+</Step>
+<Step title="Check scopes">
+
+A valid key is not necessarily allowed to do everything. Check its scopes before acting:
+
+```ts
+if (!keys.hasScope(result.record, 'deploy')) {
+  return Response.json({ error: 'forbidden' }, { status: 403 })
+}
+```
+
+[Scopes and permissions](/concepts/scopes-and-permissions) covers the other checks, and [resource scopes](/concepts/resource-scopes) covers keys limited to one project or site.
+
+</Step>
+<Step title="Revoke it">
+
+```ts
+await keys.revoke(record.id)
+```
+
+The next `verify` of that key, on any server sharing the storage, returns `REVOKED`.
+
+</Step>
+</Steps>
+
+## Already have an API keys table?
+
+If your app already stores hashed keys, pass a lookup instead of a storage adapter. `verify` runs the same checks against your rows (prefix and length, hashing, revoked, expired, disabled, usage tracking) and returns them with your row type.
+
+```ts keys.ts
+import { createKeys } from 'keypal'
+import { eq } from 'drizzle-orm'
+import { db } from './db'
+import { apiKeys } from './schema'
+
+export const keys = createKeys({
+  prefix: 'sk_',
+  storage: {
+    // Rows need id and keyHash; enabled, expiresAt and revokedAt are read when present.
+    findByHash: async (keyHash) =>
+      (await db.query.apiKeys.findFirst({ where: eq(apiKeys.keyHash, keyHash) })) ?? null,
+    // Optional. Without it, keypal does not track lastUsedAt.
+    update: async (id: string, { lastUsedAt }: { lastUsedAt: string }) => {
+      await db.update(apiKeys).set({ lastUsedAt: new Date(lastUsedAt) }).where(eq(apiKeys.id, id))
+    },
+  },
 })
 
-console.log('Your API key:', key) // Only shown once!
-console.log('Key ID:', record.id)
-```
-
-## Verify an API Key
-
-```typescript
-// From headers (automatic detection)
 const result = await keys.verify(request.headers)
-
-if (result.valid) {
-  console.log('Authenticated:', result.record.ownerId)
-} else {
-  console.log('Error:', result.error)
-}
+// result.record has your row's type, e.g. result.record.organizationId
 ```
 
-## Check Permissions
+Your table's `keyHash` values must be what `keys.hashKey(secret)` returns with the same `salt` and `algorithm`. Creating and revoking keys stays in your code: `keys.generateKey()` gives you a new secret and `keys.hashKey()` its hash to store. keypal's own management methods (`create`, `revoke`, `list`, and the rest) throw `STORAGE_NOT_SUPPORTED` in this mode.
 
-```typescript
-if (result.valid && keys.hasScope(result.record, 'write')) {
-  // User has write permission
-}
-```
+## Next
 
-That's it! You're ready to use keypal. Check out the [Configuration](/docs/getting-started/configuration) guide for more options.
-
+- [Configuration](/getting-started/configuration) lists every option.
+- [API keys](/concepts/api-keys) explains what `verify` checks and in what order.

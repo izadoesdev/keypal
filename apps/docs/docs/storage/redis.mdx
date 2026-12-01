@@ -1,109 +1,85 @@
 ---
-title: Redis Storage
-description: Redis storage adapter for distributed applications
-icon: Database
+title: Redis
+description: Store keys in Redis with ioredis
 ---
 
-Store API keys in Redis for persistent, distributed storage across multiple application instances.
+The Redis store keeps keys in Redis through an [ioredis](https://github.com/redis/ioredis) client, so every server running your app sees the same keys. Revoked keys expire on their own.
 
-## Installation
+## Install
 
-```bash
-npm install ioredis
-# or
-bun add ioredis
+```package-install
+keypal ioredis
 ```
 
-## Basic Setup
+keypal works with ioredis 5 and 6.
 
-```typescript
+## Setup
+
+Pass `storage: 'redis'` and your client:
+
+```ts
 import Redis from 'ioredis'
 import { createKeys } from 'keypal'
 
-const redis = new Redis({
-  host: 'localhost',
-  port: 6379,
-  // ... other Redis options
-})
+const redis = new Redis() // or new Redis('redis://user:pass@host:6379')
 
-const keys = createKeys({
-  prefix: 'sk_',
-  storage: 'redis',
-  redis, // Required when using Redis storage
-})
-```
-
-## Using Redis for Both Storage and Cache
-
-You can use Redis for both storage and caching:
-
-```typescript
-const keys = createKeys({
-  prefix: 'sk_',
-  storage: 'redis',
-  cache: 'redis',  // Also use Redis for caching
-  redis,
-  cacheTtl: 300,
-})
-```
-
-## How It Works
-
-Keys are stored in Redis with the following structure:
-
-- `keypal:key:{hash}` - Full key record (JSON stringified)
-- `keypal:revoked:{hash}` - Revoked key marker with TTL
-
-When a key is revoked, it's marked in Redis with a TTL (default: 7 days). After the TTL expires, the revoked marker is automatically removed.
-
-## Configuration Options
-
-### Redis Connection
-
-Configure your Redis connection using any ioredis options:
-
-```typescript
-const redis = new Redis({
-  host: 'localhost',
-  port: 6379,
-  password: 'your-password',
-  db: 0,
-  retryStrategy: (times) => Math.min(times * 50, 2000),
-  // ... other ioredis options
-})
-```
-
-### Revoked Key TTL
-
-Control how long revoked keys are kept in Redis:
-
-```typescript
 const keys = createKeys({
   prefix: 'sk_',
   storage: 'redis',
   redis,
-  revokedKeyTtl: 604800, // 7 days (default)
-  // revokedKeyTtl: 0,     // Keep revoked keys forever
 })
 ```
 
-## Unique Features
+`redis` must be an ioredis client. keypal throws at startup if it is missing or if it is a cache-only client without pipelines.
 
-**Automatic TTL for revoked keys**: Revoked keys are automatically cleaned up after the TTL expires, keeping your Redis memory usage low.
+## Revoked keys expire
 
-**Shared state across instances**: All application instances share the same Redis database, so keys created in one instance are immediately available to others.
+When you revoke or rotate a key, keypal sets an expiry on its record. After `revokedKeyTtl` seconds (default 604800, 7 days) Redis deletes it.
 
-**High performance**: Redis operations are extremely fast, making it ideal for high-throughput applications.
+```ts
+const keys = createKeys({
+  prefix: 'sk_',
+  storage: 'redis',
+  redis,
+  revokedKeyTtl: 60 * 60 * 24 * 30, // 30 days; 0 keeps revoked keys forever
+})
+```
 
-**Pipeline error checking**: All Redis pipeline operations validate individual command results, ensuring data integrity even when multiple operations run together.
+Until it expires, verifying a revoked key returns `REVOKED`. After that the key is gone: `verify` returns `INVALID_KEY` and `list` no longer includes it. Set `revokedKeyTtl: 0` if you need revoked keys to stay readable.
 
-**JSON validation**: Data retrieved from Redis is validated before use, protecting against corruption and ensuring type safety.
+`revokedKeyTtl` applies only with `storage: 'redis'`. If you create a `RedisStore` yourself (below), keypal doesn't set the expiry; call `store.setTtl(id, seconds)` after revoking if you want it.
 
-## Production Setup
+## Custom key prefix
 
-For production, consider:
-- Using Redis Sentinel for high availability (Redis Cluster isn't supported: the store updates several keys per call, which Cluster rejects when they live in different slots)
-- Setting up proper authentication (`password` option)
-- Configuring memory limits and eviction policies
-- Monitoring Redis performance and memory usage
+To change the key prefix, create the store yourself:
 
+```ts
+import Redis from 'ioredis'
+import { createKeys } from 'keypal'
+import { RedisStore } from 'keypal/redis'
+
+const store = new RedisStore({ client: new Redis(), prefix: 'myapp:apikey:' })
+
+const keys = createKeys({ prefix: 'sk_', storage: store })
+```
+
+## How keys are stored
+
+With the default prefix `apikey:`:
+
+| Redis key | Type | Holds |
+| --- | --- | --- |
+| `apikey:{id}` | string | The key record as JSON |
+| `apikey:hash:{keyHash}` | string | The key's id, for `verify` |
+| `apikey:owner:{ownerId}` | set | Ids of the owner's keys |
+| `apikey:tag:{tag}` | set | Ids of keys with the tag |
+| `apikey:log:{id}` | string | One audit log entry |
+| `apikey:logs:all`, `apikey:logs:key:{keyId}`, `apikey:logs:owner:{ownerId}`, `apikey:logs:action:{action}` | sorted set | Audit log ids by timestamp |
+
+Audit log entries don't expire. Delete old ones with `deleteLogs`.
+
+## Behavior
+
+- **Updates** use a compare-and-set script: keypal writes the record only if it hasn't changed since it was read, and retries up to five times. A background `lastUsedAt` write can't undo a concurrent revoke.
+- **Redis Cluster is not supported.** The store reads and writes several keys per call (the record, its hash entry, owner and tag sets), and Cluster rejects that when the keys sit in different slots. Use a single node, or Sentinel for failover.
+- **Caching:** with Redis storage, the in-memory cache (`cache: true`) saves one round trip per `verify`. A Redis cache (`cache: 'redis'`) costs the same round trip it saves. See [Caching](/concepts/caching).

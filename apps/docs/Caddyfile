@@ -1,0 +1,36 @@
+# Serves the static Blume build the way the generated _headers file describes.
+{
+	admin off
+	auto_https off
+}
+
+:8080 {
+	root * /srv
+	encode zstd gzip
+
+	# Blume links pages without a trailing slash; send /page/ to /page.
+	@trailing {
+		path_regexp trailing ^(.+)/$
+		not path /
+	}
+	redir @trailing {re.trailing.1} 301
+
+	@markdown path *.md *.mdx /.well-known/agent-skills/*.md
+	header @markdown Content-Type "text/markdown; charset=utf-8"
+	@text path *.txt
+	header @text Content-Type "text/plain; charset=utf-8"
+	header /.well-known/api-catalog Content-Type "application/linkset+json; profile=\"https://www.rfc-editor.org/info/rfc9727\""
+	@discovery path /.well-known/ai-catalog.json /.well-known/ard.json /.well-known/api-catalog
+	header @discovery Access-Control-Allow-Origin *
+	header /.well-known/agent-skills/*.tar.gz Content-Type application/gzip
+	header /_astro/* Cache-Control "public, max-age=31536000, immutable"
+	header / Link "</.well-known/api-catalog>; rel=\"api-catalog\", </llms.txt>; rel=\"describedby\"; type=\"text/plain\", </index.md>; rel=\"alternate\"; type=\"text/markdown\""
+
+	try_files {path} {path}/index.html {path}.html
+	file_server
+
+	handle_errors 404 {
+		rewrite * /404.html
+		file_server
+	}
+}

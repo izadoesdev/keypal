@@ -1,124 +1,100 @@
 ---
-title: Audit Logs
-description: Query and manage audit logs
-icon: FileSearch
+title: Audit logs
+description: Query, count, delete and summarize audit log entries
 ---
 
-Methods for querying and managing audit logs (requires `auditLogs: true` in configuration).
+These methods need `auditLogs: true` and a storage with audit-log methods. Memory and Redis storage have them; the Drizzle and Kysely adapters have them when given `auditLogTable`, and Prisma when given `auditLogModel`. For setup, see [Audit logging](/concepts/audit-logging).
+
+**Every method throws**:
+
+- `AUDIT_LOGGING_DISABLED` when `auditLogs` is not `true`.
+- `STORAGE_NOT_SUPPORTED` when the storage lacks the method (for example a `KeyLookup`, or an adapter without an audit log table).
+
+## AuditLog
+
+```typescript
+type AuditLog = {
+  id: string
+  action: 'created' | 'revoked' | 'rotated' | 'enabled' | 'disabled'
+  keyId: string
+  ownerId: string
+  timestamp: string                 // ISO timestamp
+  data?: Record<string, unknown>    // the merged ActionContext
+}
+```
+
+`data` holds `auditContext` merged with the context passed to the method, with their `metadata` objects merged. A `created` entry's metadata also includes the key's `name` and `scopes`; a `rotated` entry's includes `rotatedTo`. A failed log write is logged to the console and doesn't fail the action.
+
+## AuditLogQuery
+
+<TypeTable
+  type={{
+    keyId: { type: "string", description: "Only entries for this key." },
+    ownerId: { type: "string", description: "Only entries for this owner." },
+    action: { type: "AuditAction", description: "Only entries with this action." },
+    startDate: { type: "string", description: "ISO date or timestamp; entries at or after it." },
+    endDate: { type: "string", description: "ISO date or timestamp; entries at or before it." },
+    limit: { type: "number", default: "100", description: "Maximum entries returned by getLogs." },
+    offset: { type: "number", default: "0", description: "Entries to skip, for paging getLogs." },
+  }}
+/>
+
+Filters combine with AND. `limit` and `offset` apply only to `getLogs`.
 
 ## getLogs()
 
-Query audit logs.
-
 ```typescript
-// Get logs for a specific key
-const logs = await keys.getLogs({
-  keyId: 'key_123',
-  limit: 100,
-})
-
-// Get logs by action
-const revokedLogs = await keys.getLogs({
-  action: 'revoked',
-  startDate: '2025-01-01',
-})
-
-// Get logs for an owner
-const ownerLogs = await keys.getLogs({
-  ownerId: 'user_123',
-  limit: 50,
-  offset: 0,
-})
+getLogs(query?: AuditLogQuery): Promise<AuditLog[]>
 ```
 
-**Returns**: `Promise<AuditLog[]>`
-
-### AuditLogQuery Options
+Returns matching entries, newest first.
 
 ```typescript
-{
-  keyId?: string          // Filter by key ID
-  ownerId?: string       // Filter by owner ID
-  action?: AuditAction   // Filter by action
-  startDate?: string     // Filter by start date (ISO timestamp)
-  endDate?: string       // Filter by end date (ISO timestamp)
-  limit?: number         // Maximum results (default: 100)
-  offset?: number        // Pagination offset (default: 0)
-}
+const page = await keys.getLogs({ ownerId: 'user_123', limit: 20, offset: 20 })
 ```
 
 ## countLogs()
 
-Count audit logs matching a query.
-
 ```typescript
-const count = await keys.countLogs({
-  action: 'created',
-  startDate: '2025-01-01',
-})
+countLogs(query?: AuditLogQuery): Promise<number>
 ```
 
-**Returns**: `Promise<number>`
+Counts all matching entries, ignoring `limit` and `offset`.
 
 ## deleteLogs()
 
-Delete audit logs matching a query.
-
 ```typescript
-// Delete old logs
-const deleted = await keys.deleteLogs({
-  endDate: '2024-01-01',
-})
+deleteLogs(query: AuditLogQuery): Promise<number>
 ```
 
-**Returns**: `Promise<number>` (number of logs deleted)
+Deletes matching entries and returns how many were deleted.
+
+:::warning
+A query with no `keyId`, `ownerId`, `action`, `startDate` or `endDate` deletes nothing and returns `0`, so a missing filter can't wipe the log.
+:::
+
+```typescript
+const deleted = await keys.deleteLogs({ endDate: '2025-01-01' })
+```
 
 ## clearLogs()
 
-Clear all logs for a specific key.
-
 ```typescript
-await keys.clearLogs('key_123')
+clearLogs(keyId: string): Promise<number>
 ```
 
-**Returns**: `Promise<number>` (number of logs deleted)
+Same as `deleteLogs({ keyId })`.
 
 ## getLogStats()
 
-Get statistics about audit logs for an owner.
-
 ```typescript
-const stats = await keys.getLogStats('user_123')
-
-console.log(stats.total)              // Total number of logs
-console.log(stats.byAction.created)   // Number of created actions
-console.log(stats.byAction.revoked)   // Number of revoked actions
-console.log(stats.lastActivity)      // Last activity timestamp
+getLogStats(ownerId: string): Promise<AuditLogStats>
 ```
 
-**Returns**: `Promise<AuditLogStats>`
-
-### AuditLogStats Structure
-
 ```typescript
-{
+type AuditLogStats = {
   total: number
-  byAction: {
-    created?: number
-    revoked?: number
-    rotated?: number
-    enabled?: number
-    disabled?: number
-  }
-  lastActivity: string | null
+  byAction: Partial<Record<AuditAction, number>>   // actions with no entries are absent
+  lastActivity: string | null                      // newest entry's timestamp
 }
 ```
-
-## Audit Actions
-
-- `'created'` - Key was created
-- `'revoked'` - Key was revoked
-- `'rotated'` - Key was rotated
-- `'enabled'` - Key was enabled
-- `'disabled'` - Key was disabled
-

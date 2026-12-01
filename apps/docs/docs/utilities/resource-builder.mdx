@@ -1,186 +1,59 @@
 ---
 title: ResourceBuilder
-description: Fluent API for building resource-specific scopes
-icon: Layers
+description: Build a key's resources map with a chainable API
 ---
 
-The `ResourceBuilder` provides a clean, chainable API for building resource-specific scopes.
-
-## Basic Usage
+`ResourceBuilder` builds the `resources` map a key stores: keys are `"type:id"`, values are the scopes granted on that resource. For how resource scopes are checked, see [Resource scopes](/concepts/resource-scopes).
 
 ```typescript
 import { ResourceBuilder } from 'keypal'
 
 const resources = new ResourceBuilder()
-  .add('website', 'site123', ['read', 'write'])
-  .add('project', 'proj456', ['deploy'])
+  .add('project', 'proj_1', ['read', 'deploy'])
+  .addMany('website', ['site_1', 'site_2'], ['read'])
   .build()
+// { 'project:proj_1': ['read', 'deploy'], 'website:site_1': ['read'], 'website:site_2': ['read'] }
+
+await keys.create({ ownerId: 'user_123', resources })
 ```
+
+`createResourceBuilder()` returns `new ResourceBuilder()`.
 
 ## Methods
 
-### add()
+Methods that return `this` can be chained.
 
-Add scopes to a resource (merges if exists).
+| Method | Returns | Does |
+| --- | --- | --- |
+| `add(type, id, scopes: string[])` | `this` | Grants scopes on `type:id`, merged with any already there, without duplicates. |
+| `addOne(type, id, scope: string)` | `this` | Same as `add` with one scope. |
+| `addMany(type, ids: string[], scopes: string[])` | `this` | `add` for each id. |
+| `remove(type, id)` | `this` | Removes the resource. |
+| `removeScopes(type, id, scopes: string[])` | `this` | Removes those scopes; removes the resource when none are left. |
+| `has(type, id)` | `boolean` | Whether the resource has been added. |
+| `get(type, id)` | `string[]` | The resource's scopes, or `[]` when it isn't there. |
+| `clear()` | `this` | Removes every resource. |
+| `build()` | `Record<string, string[]>` | A shallow copy of the map. |
+
+## ResourceBuilder.from()
 
 ```typescript
-const builder = new ResourceBuilder()
-  .add('project', '123', ['read', 'write'])
-  .add('project', '123', ['admin']) // Merges with existing scopes
+static from(resources: Record<string, string[]>): ResourceBuilder
 ```
 
-**Returns**: `this` (for chaining)
-
-### addOne()
-
-Add a single scope to a resource.
+Starts a builder from an existing map, for example to change a stored key's resources before passing them to [`rotate()`](/api-reference/key-management).
 
 ```typescript
-const builder = new ResourceBuilder()
-  .addOne('project', '123', 'read')
-  .addOne('project', '123', 'write')
-```
+const record = await keys.findById('key_123')
 
-**Returns**: `this` (for chaining)
-
-### addMany()
-
-Add the same scopes to multiple resources.
-
-```typescript
-const builder = new ResourceBuilder()
-  .addMany('website', ['site1', 'site2', 'site3'], ['read'])
-```
-
-**Returns**: `this` (for chaining)
-
-### remove()
-
-Remove an entire resource.
-
-```typescript
-const builder = new ResourceBuilder()
-  .add('project', '123', ['read', 'write'])
-  .remove('project', '123')
-```
-
-**Returns**: `this` (for chaining)
-
-### removeScopes()
-
-Remove specific scopes from a resource.
-
-```typescript
-const builder = new ResourceBuilder()
-  .add('project', '123', ['read', 'write', 'admin'])
-  .removeScopes('project', '123', ['write'])
-```
-
-**Returns**: `this` (for chaining)
-
-### has()
-
-Check if a resource exists.
-
-```typescript
-const builder = new ResourceBuilder()
-  .add('project', '123', ['read'])
-
-if (builder.has('project', '123')) {
-  const scopes = builder.get('project', '123')
-}
-```
-
-**Returns**: `boolean`
-
-### get()
-
-Get scopes for a resource.
-
-```typescript
-const scopes = builder.get('project', '123')
-// Returns: string[] | undefined
-```
-
-**Returns**: `string[] | undefined`
-
-### clear()
-
-Clear all resources.
-
-```typescript
-builder.clear()
-```
-
-**Returns**: `this` (for chaining)
-
-### build()
-
-Build and return the resources object.
-
-```typescript
-const resources = builder.build()
-// Returns: Record<string, string[]>
-```
-
-**Returns**: `Record<string, string[]>`
-
-## Static Methods
-
-### ResourceBuilder.from()
-
-Create a builder from existing resources.
-
-```typescript
-const existingResources = {
-  'project:123': ['read'],
-  'website:456': ['deploy'],
-}
-
-const updated = ResourceBuilder.from(existingResources)
-  .add('project', '123', ['write']) // Merges with existing
-  .add('team', '789', ['admin'])
-  .build()
-```
-
-## Usage with createKeys()
-
-```typescript
-import { createKeys, ResourceBuilder } from 'keypal'
-
-const resources = new ResourceBuilder()
-  .add('project', '123', ['read', 'write'])
-  .add('website', '456', ['deploy'])
+const resources = ResourceBuilder.from(record?.resources ?? {})
+  .add('project', 'proj_2', ['read'])
+  .removeScopes('project', 'proj_1', ['deploy'])
   .build()
 
-const { key, record } = await keys.create({
-  ownerId: 'user_123',
-  scopes: ['admin'],
-  resources,
-})
+await keys.rotate('key_123', { resources })
 ```
 
-## Complete Example
-
-```typescript
-const builder = new ResourceBuilder()
-  .add('project', 'proj1', ['read', 'write'])
-  .add('project', 'proj2', ['read'])
-  .addMany('website', ['site1', 'site2'], ['read'])
-  .add('team', 'team1', ['admin'])
-
-// Modify existing resources
-if (builder.has('project', 'proj1')) {
-  builder.removeScopes('project', 'proj1', ['write'])
-}
-
-// Build final result
-const resources = builder.build()
-
-// Use with createKeys
-await keys.create({
-  ownerId: 'user_123',
-  resources,
-})
-```
-
+:::note
+The manager has no method that edits a key's stored fields in place. To change resources or scopes, rotate the key with the new values, or create a new key.
+:::

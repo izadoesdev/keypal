@@ -1,105 +1,56 @@
 ---
-title: Resource Scopes
-description: Fine-grained permissions for specific resources
-icon: Layers
+title: Resource scopes
+description: Grant a key scopes for one project, site, or team instead of all of them.
 ---
 
-Resource scopes allow you to grant permissions for specific resources (e.g., a project, website, or team).
+Global scopes apply everywhere. Resource scopes apply to one resource, named `type:id`, such as `project:123` or `website:site_abc`. Use them when a key should work on some of an account's projects but not others.
 
-## Basic Usage
+## Grant them
 
-```typescript
+```ts
 const { key, record } = await keys.create({
   ownerId: 'user_123',
-  scopes: ['read'], // Global scope
+  scopes: ['projects:read'],
   resources: {
-    'project:123': ['read', 'write'],
-    'project:456': ['read'],
-    'website:789': ['deploy', 'rollback'],
+    'project:123': ['projects:write'],
+    'project:456': ['projects:write', 'deploy'],
   },
 })
 ```
 
-## Using ResourceBuilder
+This key can read every project, write to projects 123 and 456, and deploy only project 456.
 
-The `ResourceBuilder` provides a fluent API for building resource scopes:
+To build `resources` in code, [`ResourceBuilder`](/utilities/resource-builder) has `add`, `addMany` (the same scopes for several ids), and `remove`, and merges scopes added twice for one resource:
 
-```typescript
+```ts
 import { ResourceBuilder } from 'keypal'
 
 const resources = new ResourceBuilder()
-  .add('project', '123', ['read', 'write'])
-  .add('project', '456', ['read'])
-  .addMany('website', ['site1', 'site2'], ['read']) // Same scopes for multiple resources
-  .build()
-
-const { key, record } = await keys.create({
-  ownerId: 'user_123',
-  resources,
-})
-```
-
-## Checking Resource Scopes
-
-```typescript
-// Check if key has a specific scope for a resource
-if (keys.checkResourceScope(record, 'project', '123', 'write')) {
-  // Key has write access to project 123
-}
-
-// Check if key has any of the specified scopes
-if (keys.checkResourceAnyScope(record, 'project', '123', ['admin', 'write'])) {
-  // Key has admin or write access to project 123
-}
-
-// Check if key has all specified scopes (checks both global and resource scopes)
-if (keys.checkResourceAllScopes(record, 'project', '123', ['read', 'write'])) {
-  // Key has both read and write access (from global or resource scopes)
-}
-```
-
-## Resource Format
-
-Resources use the format: `{resourceType}:{resourceId}`
-
-Examples:
-- `project:123`
-- `website:site-abc`
-- `team:engineering`
-- `user:user_456`
-
-## Modifying Resources
-
-```typescript
-const builder = new ResourceBuilder()
-  .add('project', '123', ['read', 'write'])
-
-// Check if resource exists
-if (builder.has('project', '123')) {
-  const scopes = builder.get('project', '123')
-}
-
-// Remove specific scopes
-builder.removeScopes('project', '123', ['write'])
-
-// Remove entire resource
-builder.remove('project', '123')
-
-// Build final result
-const finalResources = builder.build()
-```
-
-## Starting from Existing Resources
-
-```typescript
-const existingResources = {
-  'project:123': ['read'],
-  'website:456': ['deploy'],
-}
-
-const updated = ResourceBuilder.from(existingResources)
-  .add('project', '123', ['write']) // Merges with existing
-  .add('team', '789', ['admin'])
+  .addMany('project', ['123', '456'], ['projects:write'])
+  .add('project', '456', ['deploy'])
   .build()
 ```
 
+## Check them
+
+Pass the resource type and id from the request:
+
+```ts
+const projectId = '456'
+
+keys.checkResourceScope(record, 'project', projectId, 'deploy')
+keys.checkResourceAnyScope(record, 'project', projectId, ['deploy', 'admin'])
+keys.checkResourceAllScopes(record, 'project', projectId, ['projects:read', 'deploy'])
+```
+
+A resource check grants a scope if the key holds it globally, holds it for that resource, or gets it through [`impliedScopes`](/concepts/scopes-and-permissions). In the last line above, `projects:read` comes from the global scopes and `deploy` from `project:456`, so it returns `true`. These methods return `false` for a `null` record, so you can pass the result of `verifyFromHeaders` directly.
+
+Each is shorthand for the matching scope check with a `resource` option: `keys.checkResourceScope(record, 'project', '456', 'deploy')` is `keys.hasScope(record, 'deploy', { resource: 'project:456' })`. A plain `keys.hasScope(record, 'deploy')` without `resource` only looks at global scopes.
+
+## Global or per resource
+
+Because global scopes count for every resource, a scope you mean to limit must not also be in `scopes`. A key with `scopes: ['deploy']` can deploy every project, whatever `resources` says.
+
+A practical split: put read-only scopes that are safe everywhere in `scopes`, and anything that changes or deletes data in `resources`.
+
+Resource ids are stored on the key, so a key does not gain access to projects created after it. Issue a new key, or rotate this one with new `resources`, to add them.

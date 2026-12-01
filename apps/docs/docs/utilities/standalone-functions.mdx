@@ -1,168 +1,117 @@
 ---
-title: Standalone Functions
-description: Use keypal functions without a manager instance
-icon: SquareFunction
+title: Standalone functions
+description: keypal functions you can call without a manager
 ---
 
-These functions can be used without creating a manager instance. Useful for utilities, validators, or when you only need specific functionality.
+These functions are exported from `keypal` and need no `createKeys` instance. They don't know a manager's config, so pass any prefix, salt or implied scopes yourself.
 
-## Expiration Functions
-
-### isExpired()
-
-Check if an expiration date has passed.
+## Key generation and hashing
 
 ```typescript
-import { isExpired } from 'keypal'
-
-const expired = isExpired('2025-12-31T00:00:00.000Z')
-// Returns: boolean
+generateKey(options?: { prefix?: string; length?: number; alphabet?: string }): string
+hashKey(key: string, options?: { algorithm?: 'sha256' | 'sha512'; salt?: string }): string
+validateKey(key: string, storedHash: string, options?: { algorithm?: 'sha256' | 'sha512'; salt?: string }): boolean
 ```
 
-### getExpirationTime()
+- `generateKey` defaults to 32 characters from A-Z, a-z and 0-9, with no prefix. It throws a `RangeError` for a length that isn't a positive integer or an alphabet without 2 to 256 characters and at least 2 distinct.
+- `hashKey` returns a hex digest of `key + salt`, SHA-256 by default.
+- `validateKey` hashes `key` and compares it to `storedHash` in constant time.
 
-Get the expiration time as a Date object.
+:::warning
+A manager hashes its configured `salt` with SHA-256 before use, so these functions give different hashes from a salted manager for the same salt. To match a manager, call its own [`hashKey()`](/api-reference/utilities) and `validateKey()`.
+:::
 
 ```typescript
-import { getExpirationTime } from 'keypal'
+import { generateKey, hashKey } from 'keypal'
 
-const expirationDate = getExpirationTime('2025-12-31T00:00:00.000Z')
-// Returns: Date | null
+const key = generateKey({ prefix: 'sk_test_' })
+const keyHash = hashKey(key)
 ```
 
-## Key Extraction Functions
-
-### extractKeyFromHeaders()
-
-Extract API key from HTTP headers.
+## Key extraction
 
 ```typescript
-import { extractKeyFromHeaders } from 'keypal'
+extractKeyFromHeaders(
+  headers: Record<string, string | undefined> | Headers,
+  options?: { headerNames?: string[]; extractBearer?: boolean; prefix?: string }
+): string | null
 
-const key = extractKeyFromHeaders(request.headers, {
-  headerNames: ['x-api-key'],
-  extractBearer: true,
-})
-// Returns: string | null
+hasApiKey(
+  headers: Record<string, string | undefined> | Headers,
+  options?: { headerNames?: string[]; extractBearer?: boolean; prefix?: string }
+): boolean
 ```
 
-### hasApiKey()
+Defaults: `headerNames: ["authorization", "x-api-key"]`, `extractBearer: true`, no prefix. The rules match the manager's [`extractKey()`](/api-reference/utilities), including preferring a value that starts with `prefix`.
 
-Check if headers contain an API key.
+## Expiry and status
 
 ```typescript
-import { hasApiKey } from 'keypal'
-
-if (hasApiKey(request.headers)) {
-  const key = extractKeyFromHeaders(request.headers)
-}
-// Returns: boolean
+isExpired(expiresAt: Date | string | null | undefined, now?: number): boolean
+getExpirationTime(expiresAt: Date | string | null | undefined): Date | null
+getKeyStatus(
+  record: { enabled?: boolean | null; expiresAt?: Date | string | null; revokedAt?: Date | string | null },
+  now?: number
+): 'active' | 'revoked' | 'expired' | 'disabled'
 ```
 
-## Scope Functions
+- `isExpired` is `true` when `expiresAt` is at or before `now` (default `Date.now()`), or can't be parsed. Unset or `null` is never expired.
+- `getExpirationTime` returns `expiresAt` as a `Date`, or `null` when unset. It doesn't validate the string.
+- `getKeyStatus` is the rule `verify` uses: revoked wins over expired, and expired over disabled.
 
-These functions work with plain scope arrays (not ApiKeyRecord objects).
+```typescript
+import { getKeyStatus } from 'keypal'
 
-### hasScope()
+const status = getKeyStatus(record) // 'active' | 'revoked' | 'expired' | 'disabled'
+```
 
-Check if scopes include a specific scope.
+## Scope checks
+
+```typescript
+hasScope(scopes: string[] | undefined, required: string, options?: ScopeCheckOptions): boolean
+hasAnyScope(scopes: string[] | undefined, required: string[], options?: ScopeCheckOptions): boolean
+hasAllScopes(scopes: string[] | undefined, required: string[], options?: ScopeCheckOptions): boolean
+```
+
+These take a scope array, not a record. `ScopeCheckOptions` is `{ resource?, resources?, impliedScopes? }`; see [Permissions](/api-reference/permissions). Unlike the manager methods, nothing is filled in from a record or config.
 
 ```typescript
 import { hasScope } from 'keypal'
 
-const hasWrite = hasScope(['read', 'write'], 'write')
-// Returns: boolean
-```
-
-### hasAnyScope()
-
-Check if scopes include any of the specified scopes.
-
-```typescript
-import { hasAnyScope } from 'keypal'
-
-const hasAny = hasAnyScope(['read', 'write'], ['admin', 'write'])
-// Returns: boolean
-```
-
-### hasAllScopes()
-
-Check if scopes include all of the specified scopes.
-
-```typescript
-import { hasAllScopes } from 'keypal'
-
-const hasAll = hasAllScopes(['read', 'write'], ['read', 'write'])
-// Returns: boolean
-```
-
-## Error Functions
-
-### createApiKeyError()
-
-Create a custom API key error.
-
-```typescript
-import { createApiKeyError, ApiKeyErrorCode } from 'keypal'
-
-const error = createApiKeyError(ApiKeyErrorCode.INVALID_KEY, {
-  attemptedKey: 'sk_abc123',
+hasScope(record.scopes, 'write', {
+  resource: 'project:123',
+  resources: record.resources,
+  impliedScopes: { admin: ['read', 'write'] },
 })
 ```
 
-### ApiKeyErrorCode
+### Deprecated resource variants
 
-All available error codes:
-
-```typescript
-import { ApiKeyErrorCode } from 'keypal'
-
-// Error codes:
-ApiKeyErrorCode.MISSING_KEY
-ApiKeyErrorCode.INVALID_FORMAT
-ApiKeyErrorCode.INVALID_KEY
-ApiKeyErrorCode.EXPIRED
-ApiKeyErrorCode.REVOKED
-ApiKeyErrorCode.DISABLED
-ApiKeyErrorCode.STORAGE_ERROR
-ApiKeyErrorCode.CACHE_ERROR
-ApiKeyErrorCode.ALREADY_REVOKED
-ApiKeyErrorCode.ALREADY_ENABLED
-ApiKeyErrorCode.ALREADY_DISABLED
-ApiKeyErrorCode.CANNOT_MODIFY_REVOKED
-ApiKeyErrorCode.KEY_NOT_FOUND
-ApiKeyErrorCode.AUDIT_LOGGING_DISABLED
-ApiKeyErrorCode.STORAGE_NOT_SUPPORTED
-```
-
-## Usage Examples
-
-### Middleware Validation
+`hasScopeWithResources`, `hasAnyScopeWithResources` and `hasAllScopesWithResources` take `(globalScopes, resources, required, options?)`. They are deprecated; pass `resources` in the options instead:
 
 ```typescript
-import { hasApiKey, extractKeyFromHeaders } from 'keypal'
+// Deprecated
+hasScopeWithResources(scopes, resources, 'read', { resource: 'project:123' })
 
-function validateApiKey(req, res, next) {
-  if (!hasApiKey(req.headers)) {
-    return res.status(401).json({ error: 'Missing API key' })
-  }
-  
-  const key = extractKeyFromHeaders(req.headers)
-  // ... validate key
-  next()
-}
+// Use
+hasScope(scopes, 'read', { resources, resource: 'project:123' })
 ```
 
-### Scope Validation
+## Resources
+
+`ResourceBuilder` and `createResourceBuilder()` build `resources` maps. See [ResourceBuilder](/utilities/resource-builder).
+
+## Caches
+
+`MemoryCache` and `RedisCache` implement the `Cache` type that the `cache` option accepts.
 
 ```typescript
-import { hasScope, hasAnyScope } from 'keypal'
-
-function requireScope(scopes: string[], required: string | string[]) {
-  if (typeof required === 'string') {
-    return hasScope(scopes, required)
-  }
-  return hasAnyScope(scopes, required)
-}
+new MemoryCache(options?: { maxSize?: number; cleanupInterval?: number })
+new RedisCache(client: RedisClient)
 ```
 
+`MemoryCache` holds up to `maxSize` entries (default 10,000), evicting the oldest when full, and removes expired entries every `cleanupInterval` ms (default 60,000). It also has `clear()`, `cleanup()`, `dispose()` (stops the cleanup timer) and a `size` getter. See [Caching](/concepts/caching).
+
+## Errors
+
+`ApiKeyErrorCode` and `createApiKeyError()` are covered in [Error handling](/utilities/error-handling).

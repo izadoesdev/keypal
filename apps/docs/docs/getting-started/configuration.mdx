@@ -1,96 +1,102 @@
 ---
 title: Configuration
-description: Configure keypal to fit your needs
-icon: Settings
+description: Every option createKeys takes, its default, and when to change it.
 ---
 
-keypal is highly configurable. Here are all the available options:
+Every option is optional. `createKeys()` with no arguments gives you unprefixed 32-character keys, SHA-256 hashes, and in-memory storage.
 
-## Basic Configuration
-
-```typescript
+```ts
 import { createKeys } from 'keypal'
+import Redis from 'ioredis'
+
+const redis = new Redis()
 
 const keys = createKeys({
-  // Key generation
-  prefix: 'sk_prod_',
-  length: 32,
-  alphabet: 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789',
-  
-  // Security
-  algorithm: 'sha256',  // or 'sha512'
+  prefix: 'sk_live_',
   salt: process.env.API_KEY_SALT,
-  
-  // Storage
-  storage: 'memory',  // or 'redis' or custom Storage instance
-  
-  // Caching
-  cache: true,       // in-memory cache
-  cacheTtl: 60,      // Cache TTL in seconds
-  
-  // Header detection
-  headerNames: ['authorization', 'x-api-key'],
-  extractBearer: true,
-  
-  // Usage tracking
-  autoTrackUsage: true,
-  usageTrackingInterval: 60, // seconds between lastUsedAt writes per key
-
-  // Scopes that grant other scopes
+  storage: 'redis',
+  redis,
+  cache: true,
   impliedScopes: { admin: ['read', 'write'] },
-  
-  // Audit logging
   auditLogs: true,
-  auditContext: {
-    userId: 'system',
-    metadata: { service: 'api' }
-  },
 })
 ```
 
-## Configuration Options
+## Key format and hashing
 
-### Key Generation
+| Option | Default | What it does |
+| --- | --- | --- |
+| `prefix` | none | Added to the start of every generated key, such as `sk_live_`. `verify` rejects keys without it as `INVALID_FORMAT` before reading storage, and header extraction prefers a header holding a key with this prefix. |
+| `length` | `32` | Random characters after the prefix. Must be a positive integer. |
+| `alphabet` | `A–Z`, `a–z`, `0–9` | Characters the random part is drawn from. Needs 2 to 256 characters, at least 2 of them distinct. |
+| `algorithm` | `'sha256'` | `'sha256'` or `'sha512'`. |
+| `salt` | none | Secret mixed into every hash, so a leaked table of hashes can't be checked against guessed keys without it. Load it from an environment variable. |
 
-- **`prefix`** (string, optional): Prefix for all generated keys (e.g., `'sk_live_'`)
-- **`length`** (number, optional): Length of generated key excluding prefix (default: `32`)
-- **`alphabet`** (string, optional): Custom alphabet for key generation (default: URL-safe base64)
+`createKeys` throws a `RangeError` for a bad `length` or `alphabet`.
 
-### Security
+:::warning
+Changing `salt` or `algorithm` changes every key's hash, and changing `prefix` makes existing keys fail the prefix check. Existing keys stop verifying. Set these once, before you issue real keys.
+:::
 
-- **`algorithm`** (`'sha256'` | `'sha512'`, optional): Hashing algorithm (default: `'sha256'`)
-- **`salt`** (string, optional): Salt for hashing (recommended for production)
+## Storage
 
-### Storage
+| Option | Default | What it does |
+| --- | --- | --- |
+| `storage` | `'memory'` | Where keys live. See below. |
+| `redis` | none | An ioredis client. Required when `storage` or `cache` is `'redis'`. |
+| `revokedKeyTtl` | `604800` (7 days) | Seconds a revoked key's record stays in Redis before Redis deletes it. `0` keeps it. Applies only with `storage: 'redis'`. |
 
-- **`storage`** (`'memory'` | `'redis'` | Storage, optional): Storage backend (default: `'memory'`)
-- **`redis`** (Redis, optional): Redis client instance (required when using Redis storage)
+`storage` takes one of four things:
 
-### Caching
+- `'memory'`: keys live in the process and are lost when it exits. For tests and local development.
+- `'redis'`: keypal creates a Redis store from the `redis` client.
+- A storage adapter such as `new DrizzleStore(...)`, `new KyselyStore(...)`, `new PrismaStore(...)`, or your own object implementing `Storage`. See [Storage](/storage/overview).
+- A lookup, `{ findByHash, findById?, update? }`, for keys kept in your own table. `verify` runs its checks against your rows and returns them with your type; key management methods throw `STORAGE_NOT_SUPPORTED`. See [the quick start](/getting-started/quick-start) for an example.
 
-- **`cache`** (`true` | `'redis'` | Cache | `false`, optional): Caching strategy (default: `false`)
-- **`cacheTtl`** (number, optional): Cache TTL in seconds (default: `60`)
+After `revokedKeyTtl` passes, Redis has deleted the record, so `verify` returns `INVALID_KEY` for that key instead of `REVOKED`.
 
-### Header Detection
+## Caching
 
-- **`headerNames`** (string[], optional): HTTP header names to look for API keys (default: `['authorization', 'x-api-key']`)
-- **`extractBearer`** (boolean, optional): Extract Bearer token from Authorization header (default: `true`)
+| Option | Default | What it does |
+| --- | --- | --- |
+| `cache` | `false` | `true` for an in-memory cache, `'redis'` for a Redis cache, or your own `Cache` object. |
+| `cacheTtl` | `60` | Seconds a cache entry lives. |
 
-### Usage Tracking
+The cache maps a key's hash to its id, and `verify` still reads the key by id on every call. It only saves work with Redis storage and `cache: true`. Leave it off otherwise. [Caching](/concepts/caching) explains why.
 
-- **`autoTrackUsage`** (boolean, optional): Automatically update `lastUsedAt` on verify (default: `true`)
-- **`usageTrackingInterval`** (number, optional): Seconds between `lastUsedAt` writes for the same key by one `createKeys` instance (each instance keeps its own record), so busy keys don't cost a write per request. `0` writes on every verify (default: `60`)
+## Reading keys from headers
 
-### Scopes
+| Option | Default | What it does |
+| --- | --- | --- |
+| `headerNames` | `['authorization', 'x-api-key']` | Headers checked, in order. Names are case-insensitive. |
+| `extractBearer` | `true` | Strip `Bearer ` from header values. |
 
-- **`impliedScopes`** (object, optional): Scopes that grant other scopes, applied transitively by `hasScope`, `hasAnyScope`, `hasAllScopes` and the `checkResource*` methods. Useful when you split a narrower scope out of a broad one and existing keys must keep access.
+With a `prefix` set, the first header whose value starts with the prefix wins, so an unrelated `Authorization: Basic ...` header does not hide a key sent in `x-api-key`. Without a match, keypal uses the first non-empty header. Both options can be overridden per call in `verify` and `extractKey`.
 
-### Audit Logging
+## Usage tracking
 
-- **`auditLogs`** (boolean, optional): Enable audit logging (default: `false`)
-- **`auditContext`** (ActionContext, optional): Default context for all audit logs
+| Option | Default | What it does |
+| --- | --- | --- |
+| `autoTrackUsage` | `true` | Write the key's `lastUsedAt` after each successful `verify`. |
+| `usageTrackingInterval` | `60` | Minimum seconds between `lastUsedAt` writes for the same key. `0` writes on every verify. |
 
-### Revocation
+Writes happen in the background and never delay or fail a `verify`; a failed write is logged and retried on a later verify. Each manager instance tracks its own write times, so several servers can each write once per interval. One manager tracks up to 10,000 keys at a time; past that, a key not yet tracked is skipped until a slot frees up.
 
-- **`revokedKeyTtl`** (number, optional): TTL in seconds for revoked keys in Redis (default: `604800` / 7 days, set to `0` to keep forever)
+Tracking is off when the storage has no `update` method, as with a lookup that leaves it out. Pass `skipTracking: true` to `verify` to skip it for one call.
 
+## Scopes
+
+| Option | Default | What it does |
+| --- | --- | --- |
+| `impliedScopes` | none | Scopes that grant other scopes, such as `{ admin: ['read', 'write'] }`. Applied transitively by the manager's scope checks. |
+
+See [Scopes and permissions](/concepts/scopes-and-permissions).
+
+## Audit logging
+
+| Option | Default | What it does |
+| --- | --- | --- |
+| `auditLogs` | `false` | Record who created, revoked, rotated, enabled, or disabled each key. |
+| `auditContext` | none | Context added to every log entry, such as `{ userId: 'system', metadata: { service: 'api' } }`. Per-call context overrides it. |
+
+The storage must support logs. See [Audit logging](/concepts/audit-logging).

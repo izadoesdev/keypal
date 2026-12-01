@@ -1,94 +1,110 @@
 ---
 title: Verification
-description: Verify API keys from headers or strings
-icon: CircleCheck
+description: Verify API keys from a string or request headers
 ---
-
-Methods for verifying API keys from HTTP headers or strings.
 
 ## verify()
 
-Verify an API key from headers or a string.
-
 ```typescript
-// From headers (automatic detection)
-const result = await keys.verify(request.headers)
-
-// From string
-const result = await keys.verify('sk_abc123')
-
-// From Bearer token
-const result = await keys.verify('Bearer sk_abc123')
+verify(
+  keyOrHeader: string | Record<string, string | undefined> | Headers,
+  options?: VerifyOptions
+): Promise<VerifyResult<TKey>>
 ```
 
-**Returns**: `Promise<VerifyResult>`
+Checks a key and returns the stored record when it may be used. `verify` never throws for a bad key; it returns `valid: false` with an `errorCode`. Errors from your storage are not caught.
+
+**Input**
+
+- A string is trimmed and a leading `Bearer ` is removed, unless the string starts with the configured `prefix` (so a prefix such as `bearer_` stays part of the key).
+- Headers are read with [`extractKey()`](/api-reference/utilities): `headerNames` are checked in order, and when a `prefix` is configured the first value that starts with it wins, so an unrelated `Authorization` header doesn't hide a key in `x-api-key`.
+
+### VerifyOptions
+
+<TypeTable
+  type={{
+    skipCache: {
+      type: "boolean",
+      default: "false",
+      description: "Look the key up by hash without reading or writing the cache.",
+    },
+    headerNames: {
+      type: "string[]",
+      description: "Headers to check for this call. Defaults to the manager's headerNames.",
+    },
+    extractBearer: {
+      type: "boolean",
+      description: "Strip \"Bearer \" from header values for this call. Defaults to the manager's extractBearer. String input always has it stripped.",
+    },
+    skipTracking: {
+      type: "boolean",
+      default: "false",
+      description: "Don't write lastUsedAt for this call.",
+    },
+  }}
+/>
 
 ### VerifyResult
 
 ```typescript
-{
+type VerifyResult<TKey = ApiKeyRecord> = {
   valid: boolean
-  record?: ApiKeyRecord
-  error?: string
+  record?: TKey           // set when valid
+  error?: string          // message, set when not valid
   errorCode?: ApiKeyErrorCode
 }
 ```
 
-### VerifyOptions
+### Checks and error codes
+
+Checks run in this order; the first failure is returned.
+
+| `errorCode` | When |
+| --- | --- |
+| `MISSING_KEY` | No key in the string or any checked header. |
+| `INVALID_FORMAT` | The key doesn't start with the configured `prefix`, or is longer than 512 characters (or than `prefix` + `length`, if that is longer). Rejected before hashing. |
+| `INVALID_KEY` | No stored key has this hash. |
+| `REVOKED` | `revokedAt` is set. Rotated keys are revoked. |
+| `EXPIRED` | `expiresAt` is now or in the past, or can't be parsed. |
+| `DISABLED` | `enabled` is `false`. |
+
+A key that is revoked, expired and disabled reports `REVOKED`; expired and disabled reports `EXPIRED`. From `INVALID_KEY` on, a failure also removes the key's cache entry.
+
+### Usage tracking
+
+After a successful verify, `lastUsedAt` is written in the background unless `autoTrackUsage` is `false`, `skipTracking` is set, or the storage has no `update`. Each manager writes a given key at most once per `usageTrackingInterval` seconds (default 60), so `lastUsedAt` can lag by up to that long. A failed write is logged, never returned, and retried on a later verify after at most 5 seconds.
+
+### Example
 
 ```typescript
-const result = await keys.verify(headers, {
-  skipCache: true,        // Skip cache lookup
-  headerNames: ['x-custom-key'], // Override header names
-  extractBearer: true,    // Override extractBearer behavior
-  skipTracking: true,     // Skip updating lastUsedAt
-})
+import { ApiKeyErrorCode } from 'keypal'
+
+const result = await keys.verify(request.headers)
+
+if (!result.valid) {
+  const status = result.errorCode === ApiKeyErrorCode.MISSING_KEY ? 401 : 403
+  return Response.json({ error: result.error }, { status })
+}
+
+const ownerId = result.record?.ownerId
 ```
+
+To map every code to a response, see [Error handling](/utilities/error-handling).
 
 ## verifyFromHeaders()
 
-Convenience method that calls `verify()` with headers.
-
 ```typescript
-const result = await keys.verifyFromHeaders(request.headers)
+verifyFromHeaders(
+  headers: Record<string, string | undefined> | Headers,
+  options?: VerifyOptions
+): Promise<TKey | null>
 ```
 
-**Returns**: `Promise<VerifyResult>`
-
-## Handling Results
+Calls `verify(headers, options)` and returns the record when valid, or `null` for any failure. Use `verify` when you need the reason.
 
 ```typescript
-const result = await keys.verify(request.headers)
-
-if (result.valid) {
-  console.log('Authenticated:', result.record.ownerId)
-  console.log('Scopes:', result.record.scopes)
-} else {
-  console.log('Error:', result.error)
-  console.log('Error Code:', result.errorCode)
-  
-  // Handle specific error codes
-  switch (result.errorCode) {
-    case ApiKeyErrorCode.EXPIRED:
-      // Handle expired key
-      break
-    case ApiKeyErrorCode.REVOKED:
-      // Handle revoked key
-      break
-    case ApiKeyErrorCode.DISABLED:
-      // Handle disabled key
-      break
-    // ... other error codes
-  }
+const record = await keys.verifyFromHeaders(request.headers)
+if (!record) {
+  return new Response('Unauthorized', { status: 401 })
 }
 ```
-
-## Error Codes
-
-- `MISSING_KEY` - No API key provided
-- `INVALID_FORMAT` - API key format is invalid
-- `INVALID_KEY` - API key does not exist
-- `EXPIRED` - API key has expired
-- `REVOKED` - API key has been revoked
-- `DISABLED` - API key is disabled
-

@@ -1,37 +1,70 @@
 ---
-title: Storage Overview
-description: Overview of storage adapters
-icon: Database
+title: Overview
+description: Where keypal keeps API keys, and how to choose an adapter
 ---
 
-keypal supports multiple storage backends for persisting API keys. Choose the one that fits your infrastructure.
+keypal keeps keys in a storage adapter. Without a `storage` option it uses memory, which loses every key when the process exits. For anything real, pick Redis or one of the SQL adapters.
 
-## Available Adapters
+The core package has no storage dependencies. Each adapter has its own import path, and its database client is an optional peer dependency that you install yourself.
 
-- **Memory** - In-memory storage (default, not persistent)
-- **Redis** - Redis storage for distributed applications
-- **Drizzle ORM** - PostgreSQL, MySQL, SQLite via Drizzle
-- **Prisma** - PostgreSQL, MySQL, SQLite via Prisma
-- **Kysely** - Type-safe SQL query builder
+| Adapter | Import | Install | Databases |
+| --- | --- | --- | --- |
+| [Memory](/storage/memory) | `keypal/memory` (or the default) | nothing | none, in-process |
+| [Redis](/storage/redis) | `keypal/redis` (or `storage: "redis"`) | `ioredis` 5 or 6 | Redis, single node or Sentinel |
+| [Drizzle](/storage/drizzle) | `keypal/drizzle` | `drizzle-orm` | PostgreSQL, MySQL, MariaDB, SQLite |
+| [Kysely](/storage/kysely) | `keypal/kysely` | `kysely` | PostgreSQL, MySQL, MariaDB, SQLite |
+| [Prisma](/storage/prisma) | `keypal/prisma` | `@prisma/client` | PostgreSQL |
 
-## Choosing a Storage Adapter
+## Choosing an adapter
 
-### Use Memory When:
-- Building prototypes or demos
-- Testing locally
-- You don't need persistence
+- **Memory** for tests, scripts and local development.
+- **Redis** when Redis is already your shared state. Revoked keys expire on their own after `revokedKeyTtl`.
+- **Drizzle, Kysely or Prisma** when you want keys in the database you already run, next to your other tables. Use the one your app already uses.
+- **Your own table** if you already have an API keys table: pass a lookup with `findByHash` and keypal verifies against it. See [Custom storage](/storage/custom-storage).
 
-### Use Redis When:
-- You need distributed storage
-- You want high performance
-- You're already using Redis
+## How the SQL adapters store keys
 
-### Use Drizzle/Prisma/Kysely When:
-- You need persistent storage in a database
-- You want to use your existing database
-- You need complex queries
+Drizzle, Kysely and Prisma share one storage layer, so they behave the same way.
 
-## Custom Storage
+By default a key is one row with three columns: `id`, `keyHash`, and `metadata`, a JSON column holding every other field (`ownerId`, `name`, `scopes`, `tags`, `expiresAt`, `revokedAt`, and the rest). Each adapter's page shows the table to create.
 
-You can also implement your own storage adapter by implementing the `Storage` interface. See [Custom Storage](/docs/storage/custom-storage) for details.
+`keyHash` should be unique and indexed: `verify` looks keys up by it on every call.
 
+### Updates
+
+`update(id, fields)` writes only the fields it is given. A background `lastUsedAt` write therefore can't undo a revoke that happened at the same moment. How each database does this:
+
+- PostgreSQL merges the change into the JSON column in one statement.
+- MySQL, MariaDB and SQLite use `json_set` and `json_remove` in one statement.
+- Prisma compares the stored JSON before writing and retries if it changed.
+- With `flattenMetadata`, only the columns of the given fields are written.
+
+The exceptions are noted on the [Kysely](/storage/kysely) and [Prisma](/storage/prisma) pages.
+
+### Options shared by every SQL adapter
+
+| Option | What it does |
+| --- | --- |
+| `schema.apiKeyColumns` | Renames `id`, `keyHash` and `metadata`, and (with `metadataColumns`) the per-field columns |
+| `schema.flattenMetadata` | Stores each field in its own column instead of the JSON column |
+| `schema.auditLogColumns` | Renames the audit log columns |
+| `debugLogs` | Logs every storage call and its result, with key hashes redacted |
+
+The audit log table (`auditLogTable` on Drizzle and Kysely, `auditLogModel` on Prisma) is optional. Without it, `auditLogs: true` records nothing and the log queries throw `STORAGE_NOT_SUPPORTED`.
+
+### Owner and tag queries
+
+On PostgreSQL, finding keys by owner or tag runs in SQL against the JSON column. On MySQL, MariaDB and SQLite, `list(ownerId)`, `findByTag` and `revokeAll` read the whole table and filter in your process. For large tables on those databases, turn on `flattenMetadata` and index the owner column, so owner lookups run in SQL.
+
+## Caching
+
+The key cache (`cache: true`) saves a round trip only with Redis storage. With a SQL adapter, finding a key by hash costs the same as finding it by id, so leave the cache off. See [Caching](/concepts/caching).
+
+<CardGroup cols={2}>
+  <Card title="Custom storage" href="/storage/custom-storage" icon="plug">
+    Write your own adapter, or verify keys in a table you already have.
+  </Card>
+  <Card title="Configuration" href="/getting-started/configuration" icon="settings">
+    Every `createKeys` option, including `storage` and `revokedKeyTtl`.
+  </Card>
+</CardGroup>

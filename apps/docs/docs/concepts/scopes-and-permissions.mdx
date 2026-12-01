@@ -1,67 +1,63 @@
 ---
-title: Scopes & Permissions
-description: Control access with scopes and permissions
-icon: Shield
+title: Scopes and permissions
+description: Limit what a key may do with scopes, and let broad scopes grant narrower ones.
 ---
 
-Scopes define what actions an API key can perform. They're simple string arrays that you define based on your application's needs.
+A scope is a string naming something a key may do, such as `'read'` or `'deploy:production'`. You choose the names. keypal stores them on the key and gives you checks to run after `verify` succeeds.
 
-## Global Scopes
+## Give a key scopes
 
-Global scopes apply to all resources:
-
-```typescript
+```ts
 const { key, record } = await keys.create({
   ownerId: 'user_123',
-  scopes: ['read', 'write', 'admin'],
+  scopes: ['projects:read', 'projects:write'],
 })
 ```
 
-## Checking Scopes
+The manager has no method that edits a key in place. To change scopes, rotate the key with new ones, which issues a new secret: `keys.rotate(record.id, { scopes: ['projects:read'] })`. To keep the same secret, call `update(id, { scopes })` on your storage adapter.
 
-```typescript
-// Check if key has a specific scope
-if (keys.hasScope(record, 'write')) {
-  // User can write
+## Check them
+
+```ts
+const result = await keys.verify(request.headers)
+if (!result.record) {
+  return Response.json({ error: result.errorCode }, { status: 401 })
 }
 
-// Check if key has any of the specified scopes
-if (keys.hasAnyScope(record, ['admin', 'moderator'])) {
-  // User has admin or moderator access
-}
-
-// Check if key has all specified scopes
-if (keys.hasAllScopes(record, ['read', 'write'])) {
-  // User has both read and write access
-}
+keys.hasScope(result.record, 'projects:write')                      // has this one
+keys.hasAnyScope(result.record, ['projects:write', 'admin'])        // has at least one
+keys.hasAllScopes(result.record, ['projects:read', 'projects:write']) // has every one
 ```
 
-## Common Scope Patterns
+Matching is exact and case-sensitive. keypal gives no meaning to the names: `'admin'` grants nothing beyond `'admin'`, `'*'` is not a wildcard, and `'projects'` does not include `'projects:read'`. If you want one scope to cover others, say so with `impliedScopes`.
 
-### REST API Pattern
-```typescript
-scopes: ['GET', 'POST', 'PUT', 'DELETE']
+## Scopes that grant other scopes
+
+`impliedScopes` maps a scope to the scopes it also grants:
+
+```ts
+import { createKeys } from 'keypal'
+
+const keys = createKeys({
+  impliedScopes: {
+    admin: ['projects:write', 'billing:read'],
+    'projects:write': ['projects:read'],
+  },
+})
+
+keys.hasScope({ scopes: ['admin'] }, 'projects:read') // true, through projects:write
 ```
 
-### CRUD Pattern
-```typescript
-scopes: ['create', 'read', 'update', 'delete']
-```
+Implications are followed transitively, and cycles are safe. They are applied when the manager checks scopes, not stored on keys, so changing the map changes what existing keys may do on their next request.
 
-### Role-Based Pattern
-```typescript
-scopes: ['user', 'admin', 'moderator']
-```
+The common use is splitting a scope. Say `manage:websites` used to cover deleting visitor data and you add a separate `delete:visitor_data` scope for it. Keys issued before the split hold only `manage:websites`, so they would lose access. Add `{ 'manage:websites': ['delete:visitor_data'] }` and they keep it, while new keys can be given the narrow scope alone.
 
-### Feature-Based Pattern
-```typescript
-scopes: ['analytics', 'reports', 'exports']
-```
+The standalone `hasScope`, `hasAnyScope`, and `hasAllScopes` functions take a scope array instead of a record and do not read the manager's configuration; pass `{ impliedScopes }` as their last argument. See [Standalone functions](/utilities/standalone-functions).
 
-## Scope Best Practices
+## Choosing scope names
 
-1. **Use descriptive names**: `'read:users'` is better than `'r'`
-2. **Follow a consistent pattern**: Choose one pattern and stick with it
-3. **Use least privilege**: Only grant the minimum scopes needed
-4. **Document your scopes**: Keep a list of all valid scopes
+- Name the resource and the action, such as `projects:read`. Each endpoint can then check exactly one scope.
+- Give each new key the fewest scopes it needs. Broad scopes are easy to grant and hard to take back.
+- Keep the list of valid scopes in one place in your code, and validate requested scopes against it before calling `create`, since keypal accepts any string.
 
+To limit a key to one project or site instead of all of them, use [resource scopes](/concepts/resource-scopes).

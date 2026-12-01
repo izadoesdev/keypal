@@ -1,152 +1,78 @@
 ---
 title: Permissions
-description: Check permissions and scopes
-icon: ShieldCheck
+description: Check a key's scopes, resource scopes and expiry
 ---
 
-Methods for checking permissions and scopes.
+These methods take a record (anything with `scopes` and `resources`, such as `result.record` from `verify`) and return a `boolean`. They don't check revocation, expiry or `enabled`; `verify` does that.
 
-## Global Scope Checks
+A key holds its global `scopes`, plus, when a `resource` is checked, the scopes in `resources[resource]`, plus everything those imply through `impliedScopes`.
 
-### hasScope()
+## ScopeCheckOptions
 
-Check if a key has a specific scope.
+<TypeTable
+  type={{
+    resource: {
+      type: "string",
+      description: "Resource being accessed, as \"type:id\", e.g. \"project:123\". Its scopes from resources are added to the global scopes.",
+    },
+    resources: {
+      type: "Record<string, string[]>",
+      description: "Scopes per resource. Defaults to the record's resources.",
+    },
+    impliedScopes: {
+      type: "Record<string, string[]>",
+      description: "Scopes that grant other scopes, applied transitively. Defaults to the manager's impliedScopes.",
+    },
+  }}
+/>
 
-```typescript
-if (keys.hasScope(record, 'write')) {
-  // Key has write permission
-}
-```
-
-**Returns**: `boolean`
-
-### hasAnyScope()
-
-Check if a key has any of the specified scopes.
-
-```typescript
-if (keys.hasAnyScope(record, ['admin', 'moderator'])) {
-  // Key has admin or moderator permission
-}
-```
-
-**Returns**: `boolean`
-
-### hasAllScopes()
-
-Check if a key has all of the specified scopes.
+## hasScope(), hasAnyScope(), hasAllScopes()
 
 ```typescript
-if (keys.hasAllScopes(record, ['read', 'write'])) {
-  // Key has both read and write permissions
-}
+hasScope(record: ScopedKey, scope: string, options?: ScopeCheckOptions): boolean
+hasAnyScope(record: ScopedKey, scopes: string[], options?: ScopeCheckOptions): boolean
+hasAllScopes(record: ScopedKey, scopes: string[], options?: ScopeCheckOptions): boolean
 ```
 
-**Returns**: `boolean`
-
-## Implied Scopes
-
-Scopes listed in `impliedScopes` grant other scopes in every check above and below, transitively:
+`ScopedKey` is `{ scopes?: string[]; resources?: Record<string, string[]> }`. `hasAnyScope` with an empty list returns `false`; `hasAllScopes` with an empty list returns `true`.
 
 ```typescript
 const keys = createKeys({
-  impliedScopes: { 'manage:websites': ['delete:visitor_data'] },
+  impliedScopes: { admin: ['read', 'write'] },
 })
 
-const { record } = await keys.create({ ownerId: 'org_1', scopes: ['manage:websites'] })
-keys.hasScope(record, 'delete:visitor_data') // true
+keys.hasScope({ scopes: ['admin'] }, 'write')                         // true
+keys.hasAllScopes(record, ['read', 'write'], { resource: 'project:123' })
 ```
 
-The standalone `hasScope`, `hasAnyScope` and `hasAllScopes` take the same map as `options.impliedScopes`.
-
-## Resource Scope Checks
-
-### checkResourceScope()
-
-Check if a key has a specific scope for a resource.
+## checkResourceScope(), checkResourceAnyScope(), checkResourceAllScopes()
 
 ```typescript
-if (keys.checkResourceScope(record, 'project', '123', 'write')) {
-  // Key has write permission for project 123
+checkResourceScope(record: ScopedKey | null, resourceType: string, resourceId: string, scope: string): boolean
+checkResourceAnyScope(record: ScopedKey | null, resourceType: string, resourceId: string, scopes: string[]): boolean
+checkResourceAllScopes(record: ScopedKey | null, resourceType: string, resourceId: string, scopes: string[]): boolean
+```
+
+Shorthand for the checks above with `resource` set to `"resourceType:resourceId"`. Global scopes count too, so a key with global `read` passes `checkResourceScope(record, 'project', '123', 'read')`. A `null` record returns `false`, so you can pass `verifyFromHeaders`'s result directly.
+
+```typescript
+const record = await keys.verifyFromHeaders(request.headers)
+
+if (!keys.checkResourceScope(record, 'project', params.id, 'deploy')) {
+  return new Response('Forbidden', { status: 403 })
 }
 ```
 
-**Returns**: `boolean`
+To build `resources` maps, see [ResourceBuilder](/utilities/resource-builder). For the model behind them, see [Resource scopes](/concepts/resource-scopes).
 
-### checkResourceAnyScope()
-
-Check if a key has any of the specified scopes for a resource.
+## isExpired()
 
 ```typescript
-if (keys.checkResourceAnyScope(record, 'project', '123', ['admin', 'write'])) {
-  // Key has admin or write permission for project 123
-}
+isExpired(record: { expiresAt?: Date | string | null }): boolean
 ```
 
-**Returns**: `boolean`
+`true` when `expiresAt` is now or in the past, or can't be parsed. `false` when it is unset or `null`.
 
-### checkResourceAllScopes()
+## Functions without a manager
 
-Check if a key has all of the specified scopes for a resource (checks both global and resource scopes).
-
-```typescript
-if (keys.checkResourceAllScopes(record, 'project', '123', ['read', 'write'])) {
-  // Key has both read and write permissions (from global or resource scopes)
-}
-```
-
-**Returns**: `boolean`
-
-## Expiration Check
-
-### isExpired()
-
-Check if a key has expired.
-
-```typescript
-if (keys.isExpired(record)) {
-  // Key has expired
-}
-```
-
-**Returns**: `boolean`
-
-## Usage Examples
-
-### Middleware Example
-
-```typescript
-app.use('/api/*', async (req, res, next) => {
-  const result = await keys.verify(req.headers)
-  
-  if (!result.valid) {
-    return res.status(401).json({ error: result.error })
-  }
-  
-  req.apiKey = result.record
-  next()
-})
-
-app.get('/api/data', (req, res) => {
-  if (!keys.hasScope(req.apiKey, 'read')) {
-    return res.status(403).json({ error: 'Insufficient permissions' })
-  }
-  
-  res.json({ data: 'sensitive data' })
-})
-```
-
-### Resource-Specific Access
-
-```typescript
-app.get('/api/projects/:id', async (req, res) => {
-  const projectId = req.params.id
-  
-  if (!keys.checkResourceScope(req.apiKey, 'project', projectId, 'read')) {
-    return res.status(403).json({ error: 'No access to this project' })
-  }
-  
-  res.json({ project: { id: projectId } })
-})
-```
-
+`hasScope`, `hasAnyScope` and `hasAllScopes` are also exported as functions that take a scope array instead of a record. See [Standalone functions](/utilities/standalone-functions).

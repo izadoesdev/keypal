@@ -1,88 +1,65 @@
 ---
 title: keypal
-description: Secure API key management for TypeScript
-icon: Key
+sidebar:
+  label: Introduction
+description: API keys for TypeScript. Generate, hash, verify, scope, rotate, and revoke them, stored wherever you already keep data.
 ---
 
-A TypeScript library for secure API key management with cryptographic hashing, expiration, scopes, and pluggable storage.
+keypal issues API keys, stores only their hashes, and checks incoming requests against them. It reads the key from the request headers, rejects keys that are unknown, revoked, expired, or disabled, and gives you the stored record so you can check its scopes.
 
-## Features
+Keys can live in memory, Redis, or a SQL database through Drizzle, Kysely, or Prisma. If you already have an API keys table, keypal can verify against it without moving your data.
 
-- **Secure by Default**: SHA-256/SHA-512 hashing with optional salt and timing-safe comparison
-- **Smart Key Detection**: Automatically extracts keys from `Authorization`, `x-api-key`, or custom headers
-- **Built-in Caching**: Optional cache from key hash to key id; with Redis storage, the in-memory cache saves a round trip per verify
-- **Flexible Storage**: Memory, Redis, Drizzle ORM, Prisma, and Kysely adapters included
-- **Scope-based Permissions**: Fine-grained access control with resource-specific scopes
-- **Tags**: Organize and find keys by tags
-- **Key Management**: Enable/disable, rotate, and soft-revoke keys with audit trails
-- **Audit Logging**: Track who did what, when, and why (opt-in)
-- **TypeScript**: Full type safety
-- **Zero Config**: Works out of the box with sensible defaults
-
-## Quick Start
-
-```typescript
+```ts
 import { createKeys } from 'keypal'
 
-const keys = createKeys({
-  prefix: 'sk_',
-  cache: true,
-})
+const keys = createKeys({ prefix: 'sk_' })
 
-// Create a key
+// Issue a key. `key` is the secret: show it to the user once, then discard it.
 const { key, record } = await keys.create({
   ownerId: 'user_123',
-  scopes: ['read', 'write'],
+  scopes: ['read'],
 })
 
-// Verify from headers
-const result = await keys.verify(request.headers)
-if (result.valid) {
-  console.log('Authenticated:', result.record.ownerId)
+// Check a request.
+export async function handler(request: Request) {
+  const result = await keys.verify(request.headers)
+  if (!result.record) {
+    return Response.json({ error: result.errorCode }, { status: 401 })
+  }
+  if (!keys.hasScope(result.record, 'read')) {
+    return Response.json({ error: 'forbidden' }, { status: 403 })
+  }
+  return Response.json({ owner: result.record.ownerId })
 }
 ```
 
-## Get Started
+## Get started
 
-<Cards>
-  <Card
-    title="Installation"
-    description="Install keypal in your project"
-    href="/docs/getting-started/installation"
-  />
-  <Card
-    title="Quick Start"
-    description="Get up and running in minutes"
-    href="/docs/getting-started/quick-start"
-  />
-  <Card
-    title="Configuration"
-    description="Configure keypal to fit your needs"
-    href="/docs/getting-started/configuration"
-  />
-</Cards>
+<CardGroup cols={3}>
+  <Card title="Installation" href="/getting-started/installation" icon="download">
+    Add keypal and the client for your storage.
+  </Card>
+  <Card title="Quick start" href="/getting-started/quick-start" icon="rocket">
+    Create a key and verify your first request.
+  </Card>
+  <Card title="Configuration" href="/getting-started/configuration" icon="settings">
+    Every option `createKeys` takes.
+  </Card>
+</CardGroup>
 
-## Documentation
+## Go deeper
 
-<Cards>
-  <Card
-    title="Concepts"
-    description="Learn about API keys, scopes, permissions, and more"
-    href="/docs/concepts/api-keys"
-  />
-  <Card
-    title="Storage Adapters"
-    description="Choose the right storage backend"
-    href="/docs/storage/overview"
-  />
-  <Card
-    title="Utilities"
-    description="Helper functions and utilities"
-    href="/docs/utilities/standalone-functions"
-  />
-  <Card
-    title="API Reference"
-    description="Complete API documentation"
-    href="/docs/api-reference/create-keys"
-  />
-</Cards>
+<CardGroup cols={2}>
+  <Card title="Concepts" href="/concepts/api-keys" icon="book-open">
+    How verification works, and what scopes, expiry, tags, caching, and audit logs do.
+  </Card>
+  <Card title="Storage" href="/storage/overview" icon="database">
+    Memory, Redis, Drizzle, Kysely, Prisma, or your own.
+  </Card>
+  <Card title="API reference" href="/api-reference/create-keys" icon="code">
+    Every manager method and what it returns.
+  </Card>
+  <Card title="Utilities" href="/utilities/standalone-functions" icon="wrench">
+    Hashing, scope checks, and errors without a manager.
+  </Card>
+</CardGroup>

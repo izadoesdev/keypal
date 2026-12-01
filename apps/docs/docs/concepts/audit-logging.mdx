@@ -1,118 +1,97 @@
 ---
-title: Audit Logging
-description: Track all key operations with audit logs
-icon: FileText
+title: Audit logging
+description: Record who created, revoked, rotated, enabled, or disabled each key, and query the history.
 ---
 
-Audit logging tracks all key operations with context about who performed each action.
+With audit logging on, keypal writes a log entry each time a key is created, revoked, rotated, enabled, or disabled. Use it to answer "who revoked this key, and why?" Verifications are not logged; `lastUsedAt` on the key covers usage.
 
-## Enabling Audit Logging
+## Turn it on
 
-```typescript
+```ts
+import { createKeys } from 'keypal'
+
 const keys = createKeys({
   auditLogs: true,
-  auditContext: {
-    // Default context merged into all logs
-    userId: 'system',
-    metadata: { environment: 'production' },
-  },
+  auditContext: { userId: 'system', metadata: { service: 'api' } },
 })
 ```
 
-## Automatic Logging
+`auditContext` is optional and is added to every entry. Logs are stored by your storage adapter:
 
-Actions are automatically logged when audit logging is enabled:
+| Storage | Logs |
+| --- | --- |
+| Memory, Redis | Built in. |
+| Drizzle, Kysely | Pass `auditLogTable` to the store. |
+| Prisma | Pass `auditLogModel` to the store. |
+| Custom | Implement `saveLog`, `findLogs`, `countLogs`, `deleteLogs`, and `getLogStats`. |
 
-- **Created**: When a key is created
-- **Revoked**: When a key is revoked
-- **Rotated**: When a key is rotated
-- **Enabled**: When a key is enabled
-- **Disabled**: When a key is disabled
+If the storage can't save logs, actions still succeed and nothing is logged. A log write that fails is reported with `console.error` and doesn't fail the action.
 
-## Adding Context
+## Say who did it
 
-```typescript
-await keys.create({
-  ownerId: 'user_123',
-  scopes: ['read'],
-}, {
+Every action method takes an optional context as its last argument:
+
+```ts
+await keys.revoke(record.id, {
   userId: 'admin_456',
-  ip: '192.168.1.1',
-  metadata: { reason: 'New customer onboarding' },
-})
-
-await keys.revoke('key_123', {
-  userId: 'admin_789',
-  metadata: { reason: 'Security breach' },
+  ip: request.headers.get('x-forwarded-for') ?? undefined,
+  userAgent: request.headers.get('user-agent') ?? undefined,
+  metadata: { reason: 'Leaked in a public repository' },
 })
 ```
 
-## Querying Logs
+`create(input, context)`, `rotate(id, input, context)`, `revoke`, `revokeAll`, `enable`, and `disable` all accept it. Its fields override `auditContext`, and the two `metadata` objects are merged.
 
-```typescript
-// Get logs for a specific key
-const logs = await keys.getLogs({
-  keyId: 'key_123',
-  limit: 100,
-})
+## What an entry holds
 
-// Get logs by action
-const revokedLogs = await keys.getLogs({
-  action: 'revoked',
-  startDate: '2025-01-01',
-})
-
-// Get logs for an owner
-const ownerLogs = await keys.getLogs({
-  ownerId: 'user_123',
-})
-```
-
-## Counting Logs
-
-```typescript
-const count = await keys.countLogs({
-  action: 'created',
-  startDate: '2025-01-01',
-})
-```
-
-## Statistics
-
-```typescript
-const stats = await keys.getLogStats('user_123')
-
-console.log(stats.total)              // Total number of logs
-console.log(stats.byAction.created)   // Number of created actions
-console.log(stats.lastActivity)       // Last activity timestamp
-```
-
-## Cleaning Up Logs
-
-```typescript
-// Delete old logs
-const deleted = await keys.deleteLogs({
-  endDate: '2024-01-01',
-})
-
-// Clear logs for a specific key
-await keys.clearLogs('key_123')
-```
-
-## Log Entry Structure
-
-```typescript
+```ts
 {
-  id: 'log_xyz',
-  action: 'created' | 'revoked' | 'rotated' | 'enabled' | 'disabled',
-  keyId: 'key_123',
-  ownerId: 'user_456',
-  timestamp: '2025-10-25T12:00:00.000Z',
+  id: 'V1StGXR8_Z5jdHi6B-myT',
+  action: 'revoked', // 'created' | 'revoked' | 'rotated' | 'enabled' | 'disabled'
+  keyId: 'hT3x9VqL2mPn8RkW4yJcZ',
+  ownerId: 'user_123',
+  timestamp: '2026-03-01T12:00:00.000Z',
   data: {
-    userId: 'admin_789',
-    ip: '192.168.1.1',
-    metadata: { reason: 'Security breach' },
+    userId: 'admin_456',
+    ip: '203.0.113.7',
+    userAgent: 'curl/8.7.1',
+    metadata: { service: 'api', reason: 'Leaked in a public repository' },
   },
 }
 ```
 
+`data` is your merged context. keypal adds to `metadata` in two cases: `created` entries include the key's `name` and `scopes`, and `rotated` entries include `rotatedTo`, the new key's id. A rotation writes two entries: `created` for the new key and `rotated` for the old one.
+
+## Query logs
+
+```ts
+const history = await keys.getLogs({ keyId: record.id })
+
+const recentRevocations = await keys.getLogs({
+  ownerId: 'user_123',
+  action: 'revoked',
+  startDate: '2026-01-01T00:00:00.000Z',
+  limit: 20,
+  offset: 0,
+})
+
+const created = await keys.countLogs({ action: 'created' })
+
+const stats = await keys.getLogStats('user_123')
+// { total, byAction: { created: 4, revoked: 1 }, lastActivity: '2026-...' }
+```
+
+Every filter is optional. `startDate` and `endDate` are ISO timestamps and include both ends. Results come newest first, 100 at a time unless you set `limit`.
+
+## Delete logs
+
+```ts
+await keys.deleteLogs({ endDate: '2025-01-01T00:00:00.000Z' }) // up to the start of 2025
+await keys.clearLogs(record.id)                                 // one key's history
+```
+
+Both return how many entries were deleted. `deleteLogs` needs at least one filter; an empty query deletes nothing and returns `0`.
+
+## Errors
+
+`getLogs`, `countLogs`, `getLogStats`, `deleteLogs`, and `clearLogs` throw `AUDIT_LOGGING_DISABLED` when `auditLogs` is off, and `STORAGE_NOT_SUPPORTED` when the storage has no log support.

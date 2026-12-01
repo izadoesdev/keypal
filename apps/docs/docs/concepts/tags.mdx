@@ -1,63 +1,51 @@
 ---
 title: Tags
-description: Organize and find API keys using tags
-icon: Tag
+description: Label keys so you can find and act on groups of them.
 ---
 
-Tags help you organize and find API keys. They're simple string arrays that you can use to categorize keys.
+Tags are labels you attach to keys, such as `'production'` or `'ci'`. They don't affect `verify` or scope checks; they exist so you can find keys later.
 
-## Adding Tags
+## Add tags
 
-```typescript
+```ts
 const { key, record } = await keys.create({
   ownerId: 'user_123',
-  scopes: ['read', 'write'],
-  tags: ['production', 'api', 'v2'],
+  scopes: ['deploy'],
+  tags: ['CI', 'production'],
 })
+
+record.tags // ['ci', 'production']
 ```
 
-## Finding Keys by Tags
+keypal stores tags lowercase, and lookups ignore case, so `'CI'` and `'ci'` are the same tag.
 
-```typescript
-// Find keys with a specific tag
-const productionKeys = await keys.findByTag('production')
+## Find keys by tag
 
-// Find keys with a specific tag for a specific owner
-const userProductionKeys = await keys.findByTag('production', 'user_123')
-
-// Find keys with any of the specified tags
-const taggedKeys = await keys.findByTags(['production', 'staging'])
-
-// Find keys with any tag for a specific owner
-const userTaggedKeys = await keys.findByTags(['production', 'staging'], 'user_123')
+```ts
+await keys.findByTag('production')                        // every key tagged production
+await keys.findByTag('production', 'user_123')            // only that owner's
+await keys.findByTags(['production', 'staging'])          // keys with either tag
+await keys.findByTags(['production', 'staging'], 'user_123')
 ```
 
-## Common Tag Patterns
+`findByTags` returns keys that have any of the tags, not all of them. Results include revoked and disabled keys; filter on `revokedAt` or use `getKeyStatus` if you only want usable ones.
 
-### Environment Tags
-```typescript
-tags: ['production', 'staging', 'development']
+Without an owner, the lookup covers every owner's keys. Pass the owner when the request comes from a user, so one customer can't see another's keys.
+
+## Act on a group
+
+There is no bulk method per tag. Find the keys, then act on each:
+
+```ts
+const ciKeys = await keys.findByTag('ci', 'user_123')
+
+for (const ciKey of ciKeys.filter((k) => !k.revokedAt)) {
+  await keys.revoke(ciKey.id)
+}
 ```
 
-### Service Tags
-```typescript
-tags: ['api', 'webhook', 'cli']
-```
+Skip keys that are already revoked, since `revoke` throws `ALREADY_REVOKED` for them. To revoke all of an owner's keys regardless of tag, use `keys.revokeAll(ownerId)`.
 
-### Version Tags
-```typescript
-tags: ['v1', 'v2', 'legacy']
-```
+## Change tags
 
-### Purpose Tags
-```typescript
-tags: ['read-only', 'full-access', 'temporary']
-```
-
-## Use Cases
-
-- **Environment filtering**: Find all production keys
-- **Service categorization**: Group keys by service type
-- **Bulk operations**: Revoke all keys with a specific tag
-- **Analytics**: Track key usage by category
-
+Rotating a key copies its tags; pass `tags` to replace them: `keys.rotate(record.id, { tags: ['staging'] })`. To retag without a new secret, call `update(id, { tags })` on your storage adapter.

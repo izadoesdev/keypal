@@ -62,6 +62,14 @@ async function execPipeline(
 }
 
 const MAX_UPDATE_ATTEMPTS = 5;
+/** Deletes KEYS[1] only if its record's ownerId is ARGV[1]; returns the deleted JSON. */
+const DELETE_IF_OWNER_SCRIPT = `
+local stored = redis.call("GET", KEYS[1])
+if not stored then return false end
+local ok, record = pcall(cjson.decode, stored)
+if not ok or record.ownerId ~= ARGV[1] then return false end
+redis.call("DEL", KEYS[1])
+return stored`;
 
 /** How many id filters (key, owner, action) a log query sets. */
 function filterCount(query: AuditLogQuery): number {
@@ -336,38 +344,32 @@ export class RedisStore implements Storage {
 			return;
 		}
 
-		const pipeline = this.redis.pipeline();
+		// Each delete checks the stored owner atomically, so a key moved to
+		// another owner after the index was read is kept.
+		const deletes = this.redis.pipeline();
 		for (const id of ids) {
-			pipeline.get(this.key(id));
+			deletes.eval(DELETE_IF_OWNER_SCRIPT, 1, this.key(id), ownerId);
 		}
-		const recordResults = await execPipeline(pipeline, "deleteByOwner:fetch");
+		const results = await execPipeline(deletes, "deleteByOwner:delete");
 
-		const deletePipeline = this.redis.pipeline();
-		for (let i = 0; i < ids.length; i++) {
-			const id = ids[i];
-			if (!id) {
-				continue;
+		// Clean up indexes only for keys actually deleted; stale entries for keys
+		// that moved are left alone (lookups check the stored owner).
+		const cleanup = this.redis.pipeline();
+		results.forEach(([, deleted], index) => {
+			const id = ids[index];
+			const record = typeof deleted === "string" ? parseRecord(deleted) : null;
+			if (!(id && record)) {
+				return;
 			}
-
-			const result = recordResults[i];
-			const record = result?.[1] ? parseRecord(result[1] as string) : null;
-			// A key moved to another owner since the index was read stays.
-			if (record && record.ownerId !== ownerId) {
-				deletePipeline.srem(this.ownerKey(ownerId), id);
-				continue;
+			cleanup.del(this.hashKey(record.keyHash));
+			cleanup.srem(this.ownerKey(ownerId), id);
+			for (const tag of record.tags ?? []) {
+				cleanup.srem(this.tagKey(tag.toLowerCase()), id);
 			}
-			deletePipeline.del(this.key(id));
-			if (result?.[1] && record) {
-				deletePipeline.del(this.hashKey(record.keyHash));
-				if (record.tags?.length) {
-					for (const tag of record.tags) {
-						deletePipeline.srem(this.tagKey(tag.toLowerCase()), id);
-					}
-				}
-			}
+		});
+		if (cleanup.length > 0) {
+			await execPipeline(cleanup, "deleteByOwner:cleanup");
 		}
-		deletePipeline.del(this.ownerKey(ownerId));
-		await execPipeline(deletePipeline, "deleteByOwner:delete");
 	}
 
 	async setTtl(id: string, ttlSeconds: number): Promise<void> {

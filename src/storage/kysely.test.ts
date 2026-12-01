@@ -107,6 +107,34 @@ describe("KyselyStore", () => {
 		it("updates like every store", async () => {
 			expect(await runUpdateChecks(store)).toEqual(EXPECTED_UPDATE_RESULTS);
 		});
+
+		it("keeps a revoke that commits while a usage write waits on the row", async () => {
+			const LOCK_WAIT_MS = 200;
+			const revokedAt = "2025-04-01T00:00:00.000Z";
+			const usedAt = "2025-04-02T00:00:00.000Z";
+			const { record } = await keys.create({ ownerId: "row_lock_owner" });
+
+			// Another connection revokes inside an open transaction, holding the
+			// row lock while the usage write starts.
+			const locker = await pool.connect();
+			try {
+				await locker.query("BEGIN");
+				await locker.query(
+					"UPDATE apikey SET metadata = metadata || $1::jsonb WHERE id = $2",
+					[JSON.stringify({ revokedAt }), record.id]
+				);
+				const usage = store.update(record.id, { lastUsedAt: usedAt });
+				await new Promise((resolve) => setTimeout(resolve, LOCK_WAIT_MS));
+				await locker.query("COMMIT");
+				await usage;
+			} finally {
+				locker.release();
+			}
+
+			const stored = await store.findById(record.id);
+			expect(stored?.revokedAt).toBe(revokedAt);
+			expect(stored?.lastUsedAt).toBe(usedAt);
+		});
 	});
 
 	describe("save", () => {

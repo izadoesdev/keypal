@@ -32,11 +32,16 @@ function getHeader(
 
 function processHeaderValue(
 	value: string,
-	extractBearer: boolean
+	extractBearer: boolean,
+	prefix?: string
 ): string | null {
 	const trimmed = value.trim();
 	if (!trimmed) {
 		return null;
+	}
+	// A configured prefix such as "bearer_" is part of the key, not a scheme.
+	if (prefix && trimmed.startsWith(prefix)) {
+		return trimmed;
 	}
 
 	const lowerValue = trimmed.toLowerCase();
@@ -75,7 +80,7 @@ export function extractKeyFromHeaders(
 			continue;
 		}
 
-		const processed = processHeaderValue(value, extractBearer);
+		const processed = processHeaderValue(value, extractBearer, prefix);
 		if (!processed) {
 			continue;
 		}

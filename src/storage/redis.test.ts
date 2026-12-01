@@ -558,6 +558,7 @@ describe("RedisStore", () => {
 
 		it("keeps a revoked key's expiry when it is updated later", async () => {
 			const { record } = await keys.create({ ownerId: "user_1" });
+			await store.update(record.id, { revokedAt: new Date().toISOString() });
 			await store.setTtl(record.id, 60);
 			await store.update(record.id, { name: "renamed" });
 			expect(await redis.ttl(`apikey:${record.id}`)).toBeGreaterThan(0);

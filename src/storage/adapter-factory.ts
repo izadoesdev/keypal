@@ -162,7 +162,14 @@ export function createAdapterFactory(options: AdapterFactoryOptions): Storage {
 		if (schema.flattenMetadata) {
 			for (const field of MUTABLE_FIELDS) {
 				const value = row[getColumnName("apikey", field)];
-				if (value !== undefined && value !== null) {
+				if (value === undefined || value === null) {
+					continue;
+				}
+				if (field === "enabled") {
+					// SQLite and MySQL return boolean columns as 0/1; a disabled key
+					// must read back as false or verify would accept it.
+					record[field] = value === true || value === 1 || value === "1";
+				} else {
 					record[field] =
 						JSON_FIELDS.has(field) && !supportsJSON ? fromJson(value) : value;
 				}
@@ -273,8 +280,13 @@ function bindMethods(storage: Storage): Storage {
 	return bound as Storage;
 }
 
+const HEX_DIGEST = /^[a-f0-9]{64}(?:[a-f0-9]{64})?$/i;
+
 /** What debug logs show of a value: ids and counts, never key hashes or log data. */
 function describeForLog(value: unknown): unknown {
+	if (typeof value === "string" && HEX_DIGEST.test(value)) {
+		return "[key hash]";
+	}
 	if (Array.isArray(value)) {
 		return `${value.length} items`;
 	}

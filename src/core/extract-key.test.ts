@@ -195,3 +195,12 @@ describe("extractKeyFromHeaders with a prefix", () => {
 		);
 	});
 });
+
+describe("extractKeyFromHeaders with a prefix that looks like a scheme", () => {
+	it("keeps a raw key whose prefix is 'bearer '", () => {
+		const headers = new Headers({ authorization: "bearer abc123" });
+		expect(extractKeyFromHeaders(headers, { prefix: "bearer " })).toBe(
+			"bearer abc123"
+		);
+	});
+});

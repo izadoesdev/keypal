@@ -147,3 +147,25 @@ describe("createAdapterFactory", () => {
 		info.mockRestore();
 	});
 });
+
+describe("createAdapterFactory with 0/1 boolean columns", () => {
+	const SHA256_HEX_PAIRS = 32;
+	const KEY_HASH = "ab".repeat(SHA256_HEX_PAIRS);
+	it("reads a disabled key stored as 0 back as disabled", async () => {
+		const { store, rows } = rowStore(false, { flattenMetadata: true });
+		await store.save({ ...record, enabled: false });
+		const row = rows[0];
+		if (row) {
+			row.enabled = 0; // what SQLite returns for false
+		}
+		expect((await store.findById(record.id))?.enabled).toBe(false);
+	});
+
+	it("keeps key hashes out of debug logs", async () => {
+		const info = vi.spyOn(console, "info").mockReturnValue(undefined);
+		const { store } = rowStore(true, undefined, true);
+		await expect(store.findByHash(KEY_HASH)).rejects.toThrow("not used");
+		expect(JSON.stringify(info.mock.calls)).not.toContain(KEY_HASH);
+		info.mockRestore();
+	});
+});

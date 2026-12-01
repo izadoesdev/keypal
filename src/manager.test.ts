@@ -1464,6 +1464,28 @@ describe("ApiKeyManager - usage tracking", () => {
 		expect(lastUsedWrites(update.mock.calls)).toBe(2);
 	});
 
+	it("never writes a key twice within the interval, even when full", async () => {
+		const TRACKED_LIMIT = 10_000;
+		const storage = new MemoryStore();
+		const keys = createKeys({ prefix: "sk_", storage });
+		const created = await Promise.all(
+			Array.from({ length: TRACKED_LIMIT + 1 }, () =>
+				keys.create({ ownerId: "user_1" })
+			)
+		);
+		const update = vi.spyOn(storage, "update");
+		for (const { key } of created) {
+			await keys.verify(key);
+		}
+		const first = created[0];
+		if (first) {
+			await keys.verify(first.key);
+		}
+
+		// Every slot is live: the extra key waits, and the first key isn't rewritten.
+		expect(lastUsedWrites(update.mock.calls)).toBe(TRACKED_LIMIT);
+	});
+
 	it("writes on every verify when the interval is 0", async () => {
 		const { keys, key, update } = await trackedKeys(0);
 		await keys.verify(key);

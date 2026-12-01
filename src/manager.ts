@@ -482,7 +482,8 @@ export class ApiKeyManager {
 	/**
 	 * Writes lastUsedAt in the background, at most once per key per
 	 * usageTrackingInterval per manager, so busy keys don't cost a write
-	 * per request.
+	 * per request. When every tracked slot is still live, a new key's write
+	 * waits until one expires, so no key ever writes more often than that.
 	 */
 	private trackUsage(id: string): void {
 		const now = Date.now();
@@ -490,7 +491,13 @@ export class ApiKeyManager {
 			return;
 		}
 		if (this.usageTrackingIntervalMs > 0) {
-			this.dropUsageDeadlines(now);
+			this.dropExpiredUsageDeadlines(now);
+			if (
+				!this.usageWrittenUntil.has(id) &&
+				this.usageWrittenUntil.size >= MAX_TRACKED_USAGE_KEYS
+			) {
+				return;
+			}
 			// Re-inserting keeps the map ordered by deadline, oldest first.
 			this.usageWrittenUntil.delete(id);
 			this.usageWrittenUntil.set(id, now + this.usageTrackingIntervalMs);
@@ -502,13 +509,10 @@ export class ApiKeyManager {
 		});
 	}
 
-	/**
-	 * Drops expired deadlines from the front of the deadline-ordered map, plus
-	 * the oldest live one when full, so cleanup stays cheap and the map bounded.
-	 */
-	private dropUsageDeadlines(now: number): void {
+	/** Drops expired deadlines from the front of the deadline-ordered map. */
+	private dropExpiredUsageDeadlines(now: number): void {
 		for (const [id, until] of this.usageWrittenUntil) {
-			if (until > now && this.usageWrittenUntil.size < MAX_TRACKED_USAGE_KEYS) {
+			if (until > now) {
 				return;
 			}
 			this.usageWrittenUntil.delete(id);

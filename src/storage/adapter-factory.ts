@@ -205,7 +205,9 @@ export function createAdapterFactory(options: AdapterFactoryOptions): Storage {
 			[getColumnName("auditlog", "keyId")]: log.keyId,
 			[getColumnName("auditlog", "ownerId")]: log.ownerId,
 			[getColumnName("auditlog", "action")]: log.action,
-			[getColumnName("auditlog", "timestamp")]: log.timestamp,
+			[getColumnName("auditlog", "timestamp")]: toStoredTimestamp(
+				log.timestamp
+			),
 		};
 		if (log.data) {
 			row[getColumnName("auditlog", "data")] = toJson(log.data);

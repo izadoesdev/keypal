@@ -91,7 +91,7 @@ const keys = createKeys({
   
   // Usage tracking
   autoTrackUsage: true, // Automatically update lastUsedAt on verify
-  usageTrackingInterval: 60, // Space lastUsedAt writes per key by 60s; best effort past 10,000 busy keys (0 = every verify)
+  usageTrackingInterval: 60, // Space lastUsedAt writes per key by 60s; beyond 10,000 busy keys, new keys' writes wait for a free slot (0 = every verify)
 
   // Scopes that grant other scopes (applied transitively)
   impliedScopes: { admin: ['read', 'write'] },

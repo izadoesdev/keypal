@@ -169,3 +169,17 @@ describe("createAdapterFactory with 0/1 boolean columns", () => {
 		info.mockRestore();
 	});
 });
+
+describe("createAdapterFactory audit timestamps", () => {
+	it("stores audit timestamps in UTC so text ranges compare instants", () => {
+		const { context } = rowStore(true);
+		const row = context().transformAuditLogInput({
+			id: "log_1",
+			action: "created",
+			keyId: "key_1",
+			ownerId: "owner_1",
+			timestamp: "2024-06-01T07:30:00.000-02:00",
+		});
+		expect(row.timestamp).toBe("2024-06-01T09:30:00.000Z");
+	});
+});

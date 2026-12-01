@@ -1,3 +1,4 @@
+import type { ApiKeyRecord } from "../types/api-key-types";
 import type { AuditLog } from "../types/audit-log-types";
 import type { Storage } from "../types/storage-types";
 
@@ -54,5 +55,64 @@ export async function runAuditLogQueries(store: Storage) {
 		countUntilEnd,
 		deletedUntilEnd,
 		remaining: remaining?.map(shortName),
+	};
+}
+
+/** What every store must report from `runUpdateChecks`. */
+export const EXPECTED_UPDATE_RESULTS = {
+	keptOtherFields: { name: "Original", scopes: ["read"], tags: ["prod"] },
+	lastUsedAt: "2025-01-02T03:04:05.000Z",
+	revokeSurvivesUsageWrite: true,
+	clearedName: undefined,
+	missingKeyError: true,
+};
+
+/**
+ * Exercises the update behavior every store must share: partial updates keep
+ * other fields, a usage write never undoes a revoke, an explicit undefined
+ * clears a field, and updating a missing key fails.
+ */
+export async function runUpdateChecks(store: Storage) {
+	const suffix = crypto.randomUUID();
+	const record: ApiKeyRecord = {
+		id: `update_${suffix}`,
+		keyHash: `hash_${suffix}`,
+		ownerId: `owner_${suffix}`,
+		name: "Original",
+		scopes: ["read"],
+		tags: ["prod"],
+		expiresAt: null,
+		enabled: true,
+		revokedAt: null,
+	};
+	await store.save(record);
+
+	await store.update(record.id, {
+		lastUsedAt: EXPECTED_UPDATE_RESULTS.lastUsedAt,
+	});
+	const afterUsage = await store.findById(record.id);
+
+	await store.update(record.id, { revokedAt: "2025-02-01T00:00:00.000Z" });
+	await store.update(record.id, { lastUsedAt: "2025-02-02T00:00:00.000Z" });
+	const afterRevoke = await store.findById(record.id);
+
+	await store.update(record.id, { name: undefined });
+	const afterClear = await store.findById(record.id);
+
+	const missingKeyError = await store
+		.update(`missing_${suffix}`, { name: "x" })
+		.then(() => false)
+		.catch((error: Error) => error.message.includes("not found"));
+
+	return {
+		keptOtherFields: {
+			name: afterUsage?.name,
+			scopes: afterUsage?.scopes,
+			tags: afterUsage?.tags,
+		},
+		lastUsedAt: afterUsage?.lastUsedAt,
+		revokeSurvivesUsageWrite: Boolean(afterRevoke?.revokedAt),
+		clearedName: afterClear?.name,
+		missingKeyError,
 	};
 }

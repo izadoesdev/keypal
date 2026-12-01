@@ -2,11 +2,13 @@ import Redis from "ioredis";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createKeys } from "../manager";
 import type { ApiKeyRecord } from "../types/api-key-types";
+import { RedisStore } from "./redis";
 import {
 	EXPECTED_AUDIT_LOG_RESULTS,
+	EXPECTED_UPDATE_RESULTS,
 	runAuditLogQueries,
-} from "./audit-log-contract";
-import { RedisStore } from "./redis";
+	runUpdateChecks,
+} from "./store-contract";
 
 describe("RedisStore", () => {
 	let redis: Redis;
@@ -56,6 +58,12 @@ describe("RedisStore", () => {
 
 	afterEach(async () => {
 		await redis.quit();
+	});
+
+	describe("update contract", () => {
+		it("updates like every store", async () => {
+			expect(await runUpdateChecks(store)).toEqual(EXPECTED_UPDATE_RESULTS);
+		});
 	});
 
 	describe("save", () => {

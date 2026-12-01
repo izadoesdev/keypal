@@ -27,7 +27,8 @@ export class MemoryStore implements Storage {
 			throw new Error("API key hash collision detected");
 		}
 
-		this.keys.set(record.id, record);
+		// Stored and returned records are copies, so callers can't change stored keys by mutating them.
+		this.keys.set(record.id, structuredClone(record));
 		this.hashIndex.set(record.keyHash, record.id);
 
 		const { ownerId, tags } = record;
@@ -48,11 +49,11 @@ export class MemoryStore implements Storage {
 
 	async findByHash(keyHash: string): Promise<ApiKeyRecord | null> {
 		const id = this.hashIndex.get(keyHash);
-		return id ? (this.keys.get(id) ?? null) : null;
+		return id ? this.copyOf(id) : null;
 	}
 
 	async findById(id: string): Promise<ApiKeyRecord | null> {
-		return this.keys.get(id) ?? null;
+		return this.copyOf(id);
 	}
 
 	async findByOwner(ownerId: string): Promise<ApiKeyRecord[]> {
@@ -65,7 +66,7 @@ export class MemoryStore implements Storage {
 		for (const id of ids) {
 			const record = this.keys.get(id);
 			if (record) {
-				records.push(record);
+				records.push(structuredClone(record));
 			}
 		}
 		return records;
@@ -88,7 +89,7 @@ export class MemoryStore implements Storage {
 		for (const id of matchingIds) {
 			const record = this.keys.get(id);
 			if (record && (ownerId === undefined || record.ownerId === ownerId)) {
-				records.push(record);
+				records.push(structuredClone(record));
 			}
 		}
 		return records;
@@ -105,7 +106,7 @@ export class MemoryStore implements Storage {
 		for (const id of ids) {
 			const record = this.keys.get(id);
 			if (record && (ownerId === undefined || record.ownerId === ownerId)) {
-				records.push(record);
+				records.push(structuredClone(record));
 			}
 		}
 		return records;
@@ -212,7 +213,7 @@ export class MemoryStore implements Storage {
 	}
 
 	async saveLog(log: AuditLog): Promise<void> {
-		this.logs.set(log.id, log);
+		this.logs.set(log.id, structuredClone(log));
 	}
 
 	async findLogs(query: AuditLogQuery): Promise<AuditLog[]> {
@@ -221,7 +222,9 @@ export class MemoryStore implements Storage {
 
 		const offset = query.offset ?? 0;
 		const limit = query.limit ?? DEFAULT_QUERY_LIMIT;
-		return logs.slice(offset, offset + limit);
+		return logs
+			.slice(offset, offset + limit)
+			.map((log) => structuredClone(log));
 	}
 
 	async countLogs(query: AuditLogQuery): Promise<number> {
@@ -241,6 +244,11 @@ export class MemoryStore implements Storage {
 			(log) => log.ownerId === ownerId
 		);
 		return calculateLogStats(logs);
+	}
+
+	private copyOf(id: string): ApiKeyRecord | null {
+		const record = this.keys.get(id);
+		return record ? structuredClone(record) : null;
 	}
 
 	private filterLogs(query: AuditLogQuery): AuditLog[] {

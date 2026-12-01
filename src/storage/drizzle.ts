@@ -1,4 +1,14 @@
-import { and, arrayContains, count, desc, eq, gte, lte, or } from "drizzle-orm";
+import {
+	and,
+	arrayContains,
+	count,
+	desc,
+	eq,
+	gte,
+	lte,
+	or,
+	sql,
+} from "drizzle-orm";
 import type { ApiKeyMutableFields, ApiKeyRecord } from "../types/api-key-types";
 import type {
 	AuditLog,
@@ -195,6 +205,29 @@ export function createDrizzleStore(options: DrizzleAdapterConfig): Storage {
 					id: string,
 					fields: Partial<ApiKeyMutableFields>
 				): Promise<void> {
+					const idCol = context.getColumnName("apikey", "id");
+					if (provider === "pg" && !context.schema.flattenMetadata) {
+						// One statement merges the change into the stored JSON, so a
+						// concurrent update (e.g. a revoke) can't be overwritten.
+						const metadataCol = context.getColumnName("apikey", "metadata");
+						const { set, remove } = context.metadataPatch(fields);
+						let merged = sql`${table[metadataCol]}::jsonb`;
+						for (const key of remove) {
+							merged = sql`${merged} - ${key}::text`;
+						}
+						const updated = await db
+							.update(table)
+							.set({
+								[metadataCol]: sql`${merged} || ${JSON.stringify(set)}::jsonb`,
+							})
+							.where(eq(table[idCol], id))
+							.returning({ id: table[idCol] });
+						if (updated.length === 0) {
+							throw new Error(`API key with id ${id} not found`);
+						}
+						return;
+					}
+
 					const existing = await this.findById(id);
 					if (!existing) {
 						throw new Error(`API key with id ${id} not found`);
@@ -203,7 +236,7 @@ export function createDrizzleStore(options: DrizzleAdapterConfig): Storage {
 					await db
 						.update(table)
 						.set(context.transformApiKeyUpdate(existing, fields))
-						.where(eq(table[context.getColumnName("apikey", "id")], id));
+						.where(eq(table[idCol], id));
 				},
 
 				async delete(id: string): Promise<void> {

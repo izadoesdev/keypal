@@ -4,11 +4,13 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { createKeys } from "../manager";
 import type { ApiKeyRecord } from "../types/api-key-types";
 import { ApiKeyErrorCode } from "../types/error-types";
+import { type KyselyDB, KyselyStore } from "./kysely";
 import {
 	EXPECTED_AUDIT_LOG_RESULTS,
+	EXPECTED_UPDATE_RESULTS,
 	runAuditLogQueries,
-} from "./audit-log-contract";
-import { type KyselyDB, KyselyStore } from "./kysely";
+	runUpdateChecks,
+} from "./store-contract";
 
 const REGEX_UPDATED_NAME = /Updated \d/;
 const MANY_SCOPES_COUNT = 25;
@@ -85,6 +87,12 @@ describe("KyselyStore", () => {
 	afterAll(async () => {
 		await sql`TRUNCATE TABLE apikey`.execute(db);
 		await db.destroy();
+	});
+
+	describe("update contract", () => {
+		it("updates like every store", async () => {
+			expect(await runUpdateChecks(store)).toEqual(EXPECTED_UPDATE_RESULTS);
+		});
 	});
 
 	describe("save", () => {

@@ -293,6 +293,29 @@ export function createKyselyStore(options: KyselyAdapterConfig): Storage {
 					id: string,
 					fields: Partial<ApiKeyMutableFields>
 				): Promise<void> {
+					const idCol = context.getColumnName("apikey", "id");
+					if (provider === "pg" && !context.schema.flattenMetadata) {
+						// One statement merges the change into the stored JSON, so a
+						// concurrent update (e.g. a revoke) can't be overwritten.
+						const metadataCol = context.getColumnName("apikey", "metadata");
+						const { set, remove } = context.metadataPatch(fields);
+						let merged = sql`${sql.ref(metadataCol)}::jsonb`;
+						for (const key of remove) {
+							merged = sql`${merged} - ${key}::text`;
+						}
+						const result = await db
+							.updateTable(table)
+							.set({
+								[metadataCol]: sql`${merged} || ${JSON.stringify(set)}::jsonb`,
+							})
+							.where(idCol, "=", id)
+							.executeTakeFirst();
+						if (Number(result.numUpdatedRows) === 0) {
+							throw new Error(`API key with id ${id} not found`);
+						}
+						return;
+					}
+
 					const existing = await this.findById(id);
 					if (!existing) {
 						throw new Error(`API key with id ${id} not found`);
@@ -301,7 +324,7 @@ export function createKyselyStore(options: KyselyAdapterConfig): Storage {
 					await db
 						.updateTable(table)
 						.set(context.transformApiKeyUpdate(existing, fields))
-						.where(context.getColumnName("apikey", "id"), "=", id)
+						.where(idCol, "=", id)
 						.execute();
 				},
 

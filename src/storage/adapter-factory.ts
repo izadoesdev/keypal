@@ -52,6 +52,11 @@ export type AdapterContext = {
 	getColumnName: (table: Table, field: string) => string;
 	transformApiKeyInput: (record: ApiKeyRecord) => Row;
 	transformApiKeyOutput: (row: Row) => ApiKeyRecord;
+	/** The keys an update sets in the metadata JSON, and the ones it clears (explicit undefined) */
+	metadataPatch: (fields: Partial<ApiKeyMutableFields>) => {
+		set: Row;
+		remove: string[];
+	};
 	/** The columns to write when `fields` change on `existing` */
 	transformApiKeyUpdate: (
 		existing: ApiKeyRecord,
@@ -199,6 +204,23 @@ export function createAdapterFactory(options: AdapterFactoryOptions): Storage {
 		return Object.fromEntries(columns.map((column) => [column, row[column]]));
 	};
 
+	const metadataPatch = (fields: Partial<ApiKeyMutableFields>) => {
+		const set: Row = {};
+		const remove: string[] = [];
+		for (const field of MUTABLE_FIELDS) {
+			if (!(field in fields)) {
+				continue;
+			}
+			const value = fields[field];
+			if (value === undefined) {
+				remove.push(field);
+			} else {
+				set[field] = value;
+			}
+		}
+		return { set, remove };
+	};
+
 	const transformAuditLogInput = (log: AuditLog): Row => {
 		const row: Row = {
 			[getColumnName("auditlog", "id")]: log.id,
@@ -262,6 +284,7 @@ export function createAdapterFactory(options: AdapterFactoryOptions): Storage {
 		transformApiKeyInput,
 		transformApiKeyOutput,
 		transformApiKeyUpdate,
+		metadataPatch,
 		transformAuditLogInput,
 		transformAuditLogOutput,
 		auditLogFilters,

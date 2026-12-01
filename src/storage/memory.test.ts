@@ -1,11 +1,13 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { createKeys } from "../manager";
 import type { ApiKeyRecord } from "../types/api-key-types";
+import { MemoryStore } from "./memory";
 import {
 	EXPECTED_AUDIT_LOG_RESULTS,
+	EXPECTED_UPDATE_RESULTS,
 	runAuditLogQueries,
-} from "./audit-log-contract";
-import { MemoryStore } from "./memory";
+	runUpdateChecks,
+} from "./store-contract";
 
 describe("MemoryStore", () => {
 	let store: MemoryStore;
@@ -18,6 +20,12 @@ describe("MemoryStore", () => {
 			length: 32,
 			algorithm: "sha256",
 			storage: store,
+		});
+	});
+
+	describe("update contract", () => {
+		it("updates like every store", async () => {
+			expect(await runUpdateChecks(store)).toEqual(EXPECTED_UPDATE_RESULTS);
 		});
 	});
 

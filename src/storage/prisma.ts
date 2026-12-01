@@ -18,6 +18,8 @@ import { calculateLogStats, DEFAULT_QUERY_LIMIT } from "./utils";
  */
 const PRISMA_RANGE = { ">=": "gte", "<=": "lte" } as const;
 
+const MAX_UPDATE_ATTEMPTS = 5;
+
 export type PrismaClientLike = {
 	// biome-ignore lint/suspicious/noExplicitAny: Support any Prisma model
 	[key: string]: any;
@@ -126,6 +128,7 @@ export type PrismaAdapterConfig = {
 export function createPrismaStore(options: PrismaAdapterConfig): Storage {
 	const { prisma, auditLogModel } = options;
 	const model = prisma[options.model];
+	let compareAndSet = true;
 
 	if (!model) {
 		throw new Error(
@@ -262,15 +265,50 @@ export function createPrismaStore(options: PrismaAdapterConfig): Storage {
 					id: string,
 					fields: Partial<ApiKeyMutableFields>
 				): Promise<void> {
-					const existing = await this.findById(id);
-					if (!existing) {
-						throw new Error(`API key with id ${id} not found`);
+					const idCol = context.getColumnName("apikey", "id");
+					const metadataCol = context.getColumnName("apikey", "metadata");
+					// Compare-and-set on the stored JSON, so a write based on a stale
+					// read (e.g. a usage update racing a revoke) can't overwrite it.
+					for (let attempt = 0; attempt < MAX_UPDATE_ATTEMPTS; attempt++) {
+						const row = await model.findUnique({ where: { [idCol]: id } });
+						if (!row) {
+							throw new Error(`API key with id ${id} not found`);
+						}
+						const data = context.transformApiKeyUpdate(
+							transformApiKeyOutput(row),
+							fields
+						);
+						if (context.schema.flattenMetadata || !compareAndSet) {
+							await model.update({ where: { [idCol]: id }, data });
+							return;
+						}
+						try {
+							const { count: written } = await model.updateMany({
+								where: {
+									[idCol]: id,
+									[metadataCol]: { equals: row[metadataCol] },
+								},
+								data,
+							});
+							if (written > 0) {
+								return;
+							}
+						} catch (error) {
+							// Databases without JSON filters fall back to a plain update.
+							if (
+								!(
+									error instanceof Error &&
+									error.name === "PrismaClientValidationError"
+								)
+							) {
+								throw error;
+							}
+							compareAndSet = false;
+						}
 					}
-
-					await model.update({
-						where: { [context.getColumnName("apikey", "id")]: id },
-						data: context.transformApiKeyUpdate(existing, fields),
-					});
+					throw new Error(
+						`API key ${id} kept changing during update; try again`
+					);
 				},
 
 				async delete(id: string): Promise<void> {

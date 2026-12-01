@@ -29,9 +29,6 @@ prisma/test-prisma.db
 prisma/*.db
 rulesets/
 
-# Git hooks
-.husky/
-
 # Lock files
 bun.lock
 package-lock.json

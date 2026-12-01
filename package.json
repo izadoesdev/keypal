@@ -101,11 +101,9 @@
     "drizzle-kit": "^0.31.0",
     "drizzle-orm": "^0.44.6",
     "hono": "^4.10.2",
-    "husky": "^9.1.7",
     "ioredis": "^6.1.0",
     "kysely": "^0.28.8",
     "lefthook": "^2.1.6",
-    "lint-staged": "^16.2.6",
     "mitata": "^1.0.34",
     "pg": "^8.16.3",
     "prisma": "^6.18.0",
@@ -136,12 +134,6 @@
     }
   },
   "dependencies": {
-    "nanoid": "^5.1.6",
-    "typebox": "^1.0.43"
-  },
-  "lint-staged": {
-    "*.{js,jsx,ts,tsx,json,jsonc,css,scss,md,mdx}": [
-      "bun x ultracite fix"
-    ]
+    "nanoid": "^5.1.6"
   }
 }

@@ -39,6 +39,5 @@ export default defineBuildConfig({
 		"kysely",
 		"pg",
 		"nanoid",
-		"typebox",
 	],
 });

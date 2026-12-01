@@ -1,3 +1,4 @@
+import type Redis from "ioredis";
 import { nanoid } from "nanoid";
 import { type Cache, MemoryCache, RedisCache } from "./core/cache";
 import { isExpired } from "./core/expiration";
@@ -103,7 +104,10 @@ export class ApiKeyManager {
 				throw new Error('Redis client required when storage is "redis"');
 			}
 			try {
-				this.storage = new RedisStore({ client: config.redis });
+				this.storage = new RedisStore({
+					// Config.redis is typed structurally; it is documented as an ioredis client.
+					client: config.redis as Redis,
+				});
 			} catch (error) {
 				logger.error("CRITICAL: Failed to initialize Redis storage:", error);
 				throw error;

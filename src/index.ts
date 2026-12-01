@@ -20,7 +20,7 @@ export type { HashAlgorithm, HashKeyOptions } from "./core/hash";
 export { validateKey } from "./core/validate";
 
 export { MemoryCache, RedisCache } from "./core/cache";
-export type { Cache, MemoryCacheOptions } from "./core/cache";
+export type { Cache, MemoryCacheOptions, RedisClient } from "./core/cache";
 
 export type { ApiKeyManager, VerifyOptions, VerifyResult } from "./manager";
 export { createKeys } from "./manager";

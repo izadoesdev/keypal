@@ -1,6 +1,5 @@
-import type Redis from "ioredis";
 import { type Static, Type } from "typebox";
-import type { Cache } from "../core/cache";
+import type { Cache, RedisClient } from "../core/cache";
 import type { ActionContext } from "./audit-log-types";
 import type { Storage } from "./storage-types";
 
@@ -102,9 +101,9 @@ export type ConfigInput = {
 	extractBearer?: boolean;
 
 	/**
-	 * Redis client instance (required when using "redis" storage or cache)
+	 * ioredis client instance (required when using "redis" storage or cache)
 	 */
-	redis?: Redis;
+	redis?: RedisClient;
 
 	/**
 	 * TTL in seconds for revoked keys in Redis

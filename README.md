@@ -27,6 +27,16 @@ npm install keypal
 bun add keypal
 ```
 
+The core has no storage dependencies. Install the client for the storage adapter you use alongside it:
+
+| Adapter | Import | Install |
+| --- | --- | --- |
+| Memory | `keypal/memory` | nothing extra |
+| Redis | `keypal/redis` (or `storage: 'redis'`) | `ioredis` |
+| Drizzle | `keypal/drizzle` | `drizzle-orm` |
+| Prisma | `keypal/prisma` | `@prisma/client` |
+| Kysely | `keypal/kysely` | `kysely` |
+
 ## Quick Start
 
 ```typescript

@@ -24,9 +24,10 @@ export default defineConfig({
 	navigation: {
 		actions: [
 			{ label: "Docs", href: "/" },
+			{ label: "API", href: "/api-reference/create-keys" },
 			{ label: "GitHub", href: "https://github.com/izadoesdev/keypal" },
-			{ label: "npm", href: "https://www.npmjs.com/package/keypal" },
 		],
+		cta: { label: "Get started", href: "/getting-started/quick-start" },
 	},
 	theme: {
 		// Monochrome, like the landing page: ink on paper, white on black.

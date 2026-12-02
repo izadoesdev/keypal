@@ -54,3 +54,47 @@ body > header {
 	text-transform: uppercase;
 	color: var(--blume-muted-foreground) !important;
 }
+
+/* Header call to action: the landing page's solid, square block. */
+body > header a.bg-accent {
+	border-radius: 0;
+	padding: 0.55rem 1rem;
+	font-family: var(--blume-font-mono);
+	font-size: 0.72rem;
+	font-weight: 400;
+	letter-spacing: 0.14em;
+	text-transform: uppercase;
+	background: var(--blume-foreground);
+	color: var(--blume-background);
+}
+
+body > header a.bg-accent svg {
+	transition: transform 200ms;
+}
+
+body > header a.bg-accent:hover svg {
+	transform: translateX(2px);
+}
+
+/* Header links: an underline that grows in, like the landing tabs. */
+body > header a.rounded-full:not(.bg-accent) {
+	position: relative;
+	border-radius: 0;
+}
+
+body > header a.rounded-full:not(.bg-accent)::after {
+	content: "";
+	position: absolute;
+	left: 0.75rem;
+	right: 0.75rem;
+	bottom: 0.1rem;
+	height: 1px;
+	background: currentColor;
+	transform: scaleX(0);
+	transform-origin: left;
+	transition: transform 220ms cubic-bezier(0.2, 0.7, 0.2, 1);
+}
+
+body > header a.rounded-full:not(.bg-accent):hover::after {
+	transform: scaleX(1);
+}

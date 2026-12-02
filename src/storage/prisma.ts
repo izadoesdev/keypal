@@ -240,7 +240,7 @@ export function createPrismaStore(options: PrismaAdapterConfig): Storage {
 						OR: lowercasedTags.map((tag) => ({
 							[metadataCol]: {
 								path: ["tags"],
-								array_contains: tag,
+								array_contains: [tag],
 							},
 						})),
 					};

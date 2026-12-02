@@ -1819,6 +1819,33 @@ describe("ApiKeyManager - verifying against an app's own table", () => {
 		});
 	});
 
+	it("treats a lookup with some Storage-like methods as a lookup", async () => {
+		const lookup = {
+			findByHash: () => Promise.resolve(null),
+			// Unrelated to keypal; must not make this look like full storage.
+			save: () => Promise.resolve(),
+		};
+		const keys = createKeys({ storage: lookup });
+		await expect(keys.create({ ownerId: "org_1" })).rejects.toMatchObject({
+			code: ApiKeyErrorCode.STORAGE_NOT_SUPPORTED,
+		});
+	});
+
+	it("only types records as the app's rows when given a lookup", () => {
+		type AppRow = {
+			id: string;
+			keyHash: string;
+			enabled: boolean;
+			expiresAt: Date | null;
+			revokedAt: Date | null;
+			tenantId: string;
+		};
+		// Memory storage returns ApiKeyRecords, so promising AppRow is a type error.
+		// @ts-expect-error a custom row type needs a KeyLookup
+		const keys = createKeys<AppRow>({ storage: "memory" });
+		expect(keys).toBeDefined();
+	});
+
 	it("types an inline lookup's callbacks without annotations", async () => {
 		// The parameters below are unannotated on purpose: tsc reports implicit
 		// any here if createKeys stops typing them from KeyLookup.

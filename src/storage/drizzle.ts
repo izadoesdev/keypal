@@ -286,7 +286,21 @@ export function createDrizzleStore(options: DrizzleAdapterConfig): Storage {
 					);
 					if (ids.length > 0) {
 						const idCol = context.getColumnName("apikey", "id");
-						await db.delete(table).where(inArray(table[idCol], ids));
+						const metadata = table[context.getColumnName("apikey", "metadata")];
+						// Recheck the owner in the delete itself, so a key moved to
+						// another owner after the lookup above isn't deleted.
+						const storedOwner =
+							provider === "mysql"
+								? sql`JSON_UNQUOTE(JSON_EXTRACT(${metadata}, '$.ownerId'))`
+								: sql`json_extract(${metadata}, '$.ownerId')`;
+						await db
+							.delete(table)
+							.where(
+								and(
+									inArray(table[idCol], ids),
+									sql`${storedOwner} = ${ownerId}`
+								)
+							);
 					}
 				},
 

@@ -107,12 +107,31 @@ function moveToEnd(
 /** The fields scope checks read, so any row with them can be checked. */
 type ScopedKey = Pick<ApiKeyRecord, "scopes" | "resources">;
 
+/** The methods only a full Storage has; a KeyLookup has none of them. */
+const STORAGE_ONLY_METHODS = [
+	"save",
+	"findById",
+	"findByOwner",
+	"findByTags",
+	"findByTag",
+	"update",
+	"delete",
+	"deleteByOwner",
+] as const;
+
+/**
+ * A full Storage implements every management method. Anything less is a
+ * KeyLookup, so a lookup that happens to have, say, a `save` method still
+ * gets STORAGE_NOT_SUPPORTED from management calls instead of being used
+ * as storage.
+ */
 function isFullStorage(storage: unknown): storage is Storage {
-	return (
-		typeof storage === "object" &&
-		storage !== null &&
-		"save" in storage &&
-		typeof storage.save === "function"
+	if (typeof storage !== "object" || storage === null) {
+		return false;
+	}
+	const candidate = storage as Record<string, unknown>;
+	return STORAGE_ONLY_METHODS.every(
+		(method) => typeof candidate[method] === "function"
 	);
 }
 
@@ -804,10 +823,6 @@ export function createKeys<TKey extends VerifiableKey>(
 	// Omit, so the lookup's callbacks are typed by KeyLookup alone rather than
 	// by its union with Storage, whose update takes different arguments.
 	config: Omit<ConfigInput<TKey>, "storage"> & { storage: KeyLookup<TKey> }
-): ApiKeyManager<TKey>;
-/** A config held in a variable, typed for the app's own rows. */
-export function createKeys<TKey extends VerifiableKey = ApiKeyRecord>(
-	config: ConfigInput<TKey>
 ): ApiKeyManager<TKey>;
 // Last, so ReturnType<typeof createKeys> stays ApiKeyManager<ApiKeyRecord>.
 export function createKeys(config?: ConfigInput): ApiKeyManager;

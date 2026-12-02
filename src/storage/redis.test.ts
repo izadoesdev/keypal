@@ -607,6 +607,35 @@ describe("RedisStore", () => {
 			expect(ownedByA).toEqual([moved.id]);
 		});
 
+		it("keeps the final owner indexed when two owner moves race", async () => {
+			const { record } = await keys.create({ ownerId: "owner_a" });
+			// Pause the A→B move after its record write, right before its index
+			// changes, and run a full B→A move in that gap.
+			const realPipeline = redis.pipeline.bind(redis);
+			let armed = true;
+			const pipeline = vi.spyOn(redis, "pipeline").mockImplementation(((
+				...args: Parameters<typeof redis.pipeline>
+			) => {
+				const created = realPipeline(...args);
+				if (armed) {
+					armed = false;
+					const exec = created.exec.bind(created);
+					created.exec = async () => {
+						await store.update(record.id, { ownerId: "owner_a" });
+						return exec();
+					};
+				}
+				return created;
+			}) as typeof redis.pipeline);
+
+			await store.update(record.id, { ownerId: "owner_b" });
+			pipeline.mockRestore();
+
+			expect((await store.findById(record.id))?.ownerId).toBe("owner_a");
+			const ownedByA = (await store.findByOwner("owner_a")).map((r) => r.id);
+			expect(ownedByA).toEqual([record.id]);
+		});
+
 		it("repairs a missing owner index entry when the owner update is repeated", async () => {
 			const { record } = await keys.create({ ownerId: "owner_a" });
 			await store.update(record.id, { ownerId: "owner_b" });
@@ -618,6 +647,26 @@ describe("RedisStore", () => {
 	});
 
 	describe("hash collisions", () => {
+		it("lets only one of two concurrent saves claim a hash", async () => {
+			const base = {
+				ownerId: "user_1",
+				keyHash: "same_hash",
+				scopes: [],
+				enabled: true,
+				expiresAt: null,
+			};
+			const results = await Promise.allSettled([
+				store.save({ ...base, id: "first" }),
+				store.save({ ...base, id: "second" }),
+			]);
+			expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+			const winner = await store.findByHash("same_hash");
+			expect(["first", "second"]).toContain(winner?.id);
+			// The loser's record was released, not left unreachable.
+			const loser = winner?.id === "first" ? "second" : "first";
+			expect(await store.findById(loser)).toBeNull();
+		});
+
 		it("refuses a second record with the same key hash", async () => {
 			const { record } = await keys.create({ ownerId: "user_1" });
 			await expect(store.save({ ...record, id: "other_id" })).rejects.toThrow(

@@ -2,6 +2,24 @@ import type { ApiKeyRecord } from "../types/api-key-types";
 import type { AuditLog } from "../types/audit-log-types";
 import type { Storage } from "../types/storage-types";
 
+/** Runs `run` with the process in another time zone, then restores it. */
+export async function inTimeZone<T>(
+	zone: string,
+	run: () => T
+): Promise<Awaited<T>> {
+	const previous = process.env.TZ;
+	process.env.TZ = zone;
+	try {
+		return await run();
+	} finally {
+		// Assigning undefined would store the string "undefined".
+		Reflect.deleteProperty(process.env, "TZ");
+		if (previous !== undefined) {
+			process.env.TZ = previous;
+		}
+	}
+}
+
 /** What every store must report from `runAuditLogQueries`. */
 export const EXPECTED_AUDIT_LOG_RESULTS = {
 	recentNewestFirst: ["revoked", "new", "mid"],
@@ -9,6 +27,9 @@ export const EXPECTED_AUDIT_LOG_RESULTS = {
 	deletedWithEmptyQuery: 0,
 	// 01:00 at +02:00 is 23:00 UTC the day before, so "mid" is past the cutoff.
 	countBeforeOffsetCutoff: 1,
+	// "2024-06-01T00:00:00" is midnight UTC, so "mid" is inside the range even
+	// when the server's local time is ahead of UTC.
+	countZonelessCutoffInTokyo: 2,
 	deletedOwnerless: 1,
 	countUntilEnd: 2,
 	deletedUntilEnd: 2,
@@ -59,6 +80,9 @@ export async function runAuditLogQueries(store: Storage) {
 		ownerId,
 		endDate: "2024-06-01T01:00:00.000+02:00",
 	});
+	const countZonelessCutoffInTokyo = await inTimeZone("Asia/Tokyo", () =>
+		store.countLogs?.({ ownerId, endDate: "2024-06-01T00:00:00" })
+	);
 	const deletedOwnerless = await store.deleteLogs?.({ ownerId: "", endDate });
 	const countUntilEnd = await store.countLogs?.({ ownerId, endDate });
 	const deletedUntilEnd = await store.deleteLogs?.({ ownerId, endDate });
@@ -69,6 +93,7 @@ export async function runAuditLogQueries(store: Storage) {
 		createdPageNewestFirst: createdPage?.map(shortName),
 		deletedWithEmptyQuery,
 		countBeforeOffsetCutoff,
+		countZonelessCutoffInTokyo,
 		deletedOwnerless,
 		countUntilEnd,
 		deletedUntilEnd,

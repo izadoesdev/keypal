@@ -23,6 +23,13 @@ describe("MemoryStore", () => {
 		});
 	});
 
+	it("lists keys created without an owner under the empty owner", async () => {
+		const { record } = await keys.create({});
+		expect((await keys.list("")).map((k) => k.id)).toEqual([record.id]);
+		await store.delete(record.id);
+		expect(await keys.list("")).toEqual([]);
+	});
+
 	describe("update contract", () => {
 		it("updates like every store", async () => {
 			expect(await runUpdateChecks(store)).toEqual(EXPECTED_UPDATE_RESULTS);

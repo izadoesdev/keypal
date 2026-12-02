@@ -2,6 +2,11 @@ import { describe, expect, it } from "vitest";
 import { generateKey } from "./generate";
 
 describe("generateKey", () => {
+	it("rejects alphabets with characters outside the BMP", () => {
+		// nanoid would pick UTF-16 halves of these and produce broken strings.
+		expect(() => generateKey({ alphabet: "😀😁" })).toThrow(RangeError);
+	});
+
 	it("should generate a key with default length", () => {
 		const key = generateKey();
 		expect(key).toBeDefined();

@@ -12,6 +12,7 @@ import {
 	DEFAULT_QUERY_LIMIT,
 	hasAuditLogFilter,
 	matchesAuditLogQuery,
+	toStoredTimestamp,
 	withLowercaseTags,
 } from "./utils";
 
@@ -67,7 +68,7 @@ const DELETE_IF_OWNER_SCRIPT = `
 local stored = redis.call("GET", KEYS[1])
 if not stored then return false end
 local ok, record = pcall(cjson.decode, stored)
-if not ok or record.ownerId ~= ARGV[1] then return false end
+if not ok or type(record) ~= "table" or record.ownerId ~= ARGV[1] then return false end
 redis.call("DEL", KEYS[1])
 return stored`;
 
@@ -145,16 +146,27 @@ export class RedisStore implements Storage {
 
 	async save(input: ApiKeyRecord): Promise<void> {
 		const record = withLowercaseTags(input);
-		if (await this.findById(record.id)) {
+		// Claim the id and then the hash with SET NX, each a single-key atomic
+		// step, so two concurrent saves can't both take the same id or hash.
+		const claimedId = await this.redis.set(
+			this.key(record.id),
+			JSON.stringify(record),
+			"NX"
+		);
+		if (claimedId !== "OK") {
 			throw new Error(`API key with id ${record.id} already exists`);
 		}
-		if (await this.redis.exists(this.hashKey(record.keyHash))) {
+		const claimedHash = await this.redis.set(
+			this.hashKey(record.keyHash),
+			record.id,
+			"NX"
+		);
+		if (claimedHash !== "OK") {
+			await this.redis.del(this.key(record.id));
 			throw new Error("API key hash collision detected");
 		}
 
 		const pipeline = this.redis.pipeline();
-		pipeline.set(this.key(record.id), JSON.stringify(record));
-		pipeline.set(this.hashKey(record.keyHash), record.id);
 		pipeline.sadd(this.ownerKey(record.ownerId), record.id);
 
 		if (record.tags?.length) {
@@ -238,7 +250,11 @@ export class RedisStore implements Storage {
 					ownerId === undefined || record?.ownerId === ownerId;
 				if (
 					matchesOwner &&
-					record?.tags?.some((tag) => wanted.has(tag.toLowerCase()))
+					// Stored data may be malformed; skip it rather than throw.
+					Array.isArray(record?.tags) &&
+					record.tags.some(
+						(tag) => typeof tag === "string" && wanted.has(tag.toLowerCase())
+					)
 				) {
 					records.push(record);
 				}
@@ -315,7 +331,30 @@ export class RedisStore implements Storage {
 		}
 		if (pipeline.length > 0) {
 			await execPipeline(pipeline, "update");
+			await this.repairIndexes(record.id);
 		}
+	}
+
+	/**
+	 * Re-adds the stored record to its owner and tag indexes. Concurrent
+	 * updates write the record before their index changes, so a slower update
+	 * can remove the key from an index the newest record needs (A to B racing
+	 * B to A). Every update ends by reading the record back and re-adding it,
+	 * so the last update to touch the indexes leaves the current owner and
+	 * tags indexed. Extra entries are harmless: reads check the stored record.
+	 * Single-key commands only, so it also works where keys span hash slots.
+	 */
+	private async repairIndexes(id: string): Promise<void> {
+		const current = await this.findById(id);
+		if (!current) {
+			return;
+		}
+		const pipeline = this.redis.pipeline();
+		pipeline.sadd(this.ownerKey(current.ownerId), id);
+		for (const tag of current.tags ?? []) {
+			pipeline.sadd(this.tagKey(tag.toLowerCase()), id);
+		}
+		await execPipeline(pipeline, "update");
 	}
 
 	async delete(id: string): Promise<void> {
@@ -501,8 +540,14 @@ export class RedisStore implements Storage {
 		}
 		return {
 			indexKey,
-			minScore: query.startDate ? Date.parse(query.startDate) : "-inf",
-			maxScore: query.endDate ? Date.parse(query.endDate) : "+inf",
+			// Same normalization as the stored timestamps, so a zone-less bound
+			// means UTC whatever the server's time zone.
+			minScore: query.startDate
+				? Date.parse(toStoredTimestamp(query.startDate))
+				: "-inf",
+			maxScore: query.endDate
+				? Date.parse(toStoredTimestamp(query.endDate))
+				: "+inf",
 		};
 	}
 }

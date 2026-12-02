@@ -35,7 +35,8 @@ export class MemoryStore implements Storage {
 		this.hashIndex.set(record.keyHash, record.id);
 
 		const { ownerId, tags } = record;
-		if (ownerId) {
+		// "" is a real owner (the default), so it gets an index entry too.
+		if (ownerId !== undefined) {
 			const ownerKeys = this.ownerIndex.get(ownerId) ?? new Set();
 			ownerKeys.add(record.id);
 			this.ownerIndex.set(ownerId, ownerKeys);
@@ -131,14 +132,14 @@ export class MemoryStore implements Storage {
 		const newTags = record.tags;
 
 		if (oldOwnerId !== newOwnerId) {
-			if (oldOwnerId) {
+			if (oldOwnerId !== undefined) {
 				const oldOwnerKeys = this.ownerIndex.get(oldOwnerId);
 				oldOwnerKeys?.delete(id);
 				if (oldOwnerKeys?.size === 0) {
 					this.ownerIndex.delete(oldOwnerId);
 				}
 			}
-			if (newOwnerId) {
+			if (newOwnerId !== undefined) {
 				const newOwnerKeys = this.ownerIndex.get(newOwnerId) ?? new Set();
 				newOwnerKeys.add(id);
 				this.ownerIndex.set(newOwnerId, newOwnerKeys);
@@ -164,7 +165,7 @@ export class MemoryStore implements Storage {
 		if (record) {
 			this.hashIndex.delete(record.keyHash);
 			const { ownerId, tags } = record;
-			if (ownerId) {
+			if (ownerId !== undefined) {
 				const ownerKeys = this.ownerIndex.get(ownerId);
 				ownerKeys?.delete(id);
 				if (ownerKeys?.size === 0) {

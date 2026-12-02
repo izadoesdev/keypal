@@ -28,6 +28,9 @@ const MIXED_DELETES_COUNT = 50;
 const OWNER_TEST_COUNT = 100;
 const OWNERS_COUNT = 10;
 
+/** The test asserts on the write elsewhere; this only keeps a rejection handled. */
+const ignoreRejection = (_error: unknown) => null;
+
 describe("DrizzleStore", () => {
 	let pool: Pool;
 	let db: ReturnType<typeof drizzle<{ apikey: typeof apikey }>>;
@@ -108,6 +111,7 @@ describe("DrizzleStore", () => {
 			// row lock while the usage write starts.
 			const locker = await pool.connect();
 			let committed = false;
+			let usage: Promise<void> | undefined;
 			try {
 				const lockerPid = (await locker.query("SELECT pg_backend_pid() AS pid"))
 					.rows[0]?.pid;
@@ -116,7 +120,9 @@ describe("DrizzleStore", () => {
 					"UPDATE apikey SET metadata = metadata || $1::jsonb WHERE id = $2",
 					[JSON.stringify({ revokedAt }), record.id]
 				);
-				const usage = store.update(record.id, { lastUsedAt: usedAt });
+				usage = store.update(record.id, { lastUsedAt: usedAt });
+				// Observed now, so a rejection during polling isn't unhandled.
+				usage.catch(ignoreRejection);
 				// Commit only once Postgres reports the usage write waiting on the lock.
 				let blocked = false;
 				for (let poll = 0; poll < LOCK_POLLS && !blocked; poll++) {
@@ -139,6 +145,8 @@ describe("DrizzleStore", () => {
 					await locker.query("ROLLBACK");
 				}
 				locker.release();
+				// Let the write settle before afterEach truncates the table.
+				await usage?.catch(ignoreRejection);
 			}
 
 			const stored = await store.findById(record.id);

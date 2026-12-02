@@ -20,6 +20,17 @@ export default defineConfig({
 		description: "Every keypal release with its notes, generated straight from the GitHub releases of izadoesdev/keypal, newest first, with links to each version.",
 	},
 	deployment: { site: "https://keypal.dev" },
+	seo: {
+		// Tells search engines and AI answers that the home page documents a free,
+		// MIT-licensed developer library, and where its package and source live.
+		software: {
+			applicationCategory: "DeveloperApplication",
+			license: "MIT",
+			operatingSystem: "Node.js, Bun",
+			price: 0,
+			sameAs: ["https://www.npmjs.com/package/keypal", "https://github.com/izadoesdev/keypal"],
+		},
+	},
 	github: { owner: "izadoesdev", repo: "keypal", dir: "apps/docs" },
 	navigation: {
 		actions: [

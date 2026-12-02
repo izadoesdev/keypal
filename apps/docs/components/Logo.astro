@@ -1,0 +1,29 @@
+---
+// Header brand for the docs pages: the pixel key and the wordmark.
+import PixelKey from "./PixelKey.astro";
+---
+
+<a aria-label="keypal home" class="kp-logo" href="/">
+	<PixelKey class="kp-logo-mark" />
+	<span>KEYPAL.</span>
+</a>
+
+<style>
+	.kp-logo {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.55rem;
+		font-weight: 500;
+		font-size: 1rem;
+		letter-spacing: 0.02em;
+		color: var(--blume-foreground);
+	}
+	.kp-logo :global(.kp-logo-mark) {
+		width: 1.9rem;
+		height: auto;
+		transition: transform 300ms cubic-bezier(0.2, 0.7, 0.2, 1);
+	}
+	.kp-logo:hover :global(.kp-logo-mark) {
+		transform: translateX(2px) rotate(-6deg);
+	}
+</style>

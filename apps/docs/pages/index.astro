@@ -2,27 +2,18 @@
 import CodeBlock from "blume/components/content/CodeBlock.astro";
 import PageLayout from "blume/components/layout/PageLayout.astro";
 import data from "blume:data";
+import { NPM, REPO } from "../components/brand";
+import { formatStars, getRepoStats } from "../components/github";
+import PixelKey from "../components/PixelKey.astro";
+import SiteFooter from "../components/SiteFooter.astro";
+import SiteNav from "../components/SiteNav.astro";
 
 const { config } = data;
 const pageTitle = "keypal: API key authentication for TypeScript";
-const repo = "https://github.com/izadoesdev/keypal";
-const npm = "https://www.npmjs.com/package/keypal";
+const repo = REPO;
+const npm = NPM;
 
-// A pixel key, drawn from a grid so it matches the site's square, technical look.
-const KEY_ROWS = [
-  "..######..............",
-  ".########.............",
-  "###....###############",
-  "###....###############",
-  ".########......##..##.",
-  "..######.......##..##.",
-];
-const PIXEL = 10;
-const pixels = KEY_ROWS.flatMap((row, y) =>
-  [...row].flatMap((cell, x) => (cell === "#" ? [{ x: x * PIXEL, y: y * PIXEL }] : [])),
-);
-const keyWidth = (KEY_ROWS[0]?.length ?? 0) * PIXEL;
-const keyHeight = KEY_ROWS.length * PIXEL;
+const stats = await getRepoStats();
 
 const installs = [
   { id: "npm", label: "npm", text: "npm install keypal" },
@@ -152,40 +143,13 @@ const adapters = [
   themeMode={config.theme.mode}
 >
   <div class="kp" data-kp-landing>
-    <!-- Top bar -->
-    <header class="kp-nav">
-      <a class="kp-brand" href="/">
-        <svg aria-hidden="true" class="kp-mark" viewBox={`0 0 ${keyWidth} ${keyHeight}`}>
-          {pixels.map((p) => <rect height={PIXEL} width={PIXEL} x={p.x} y={p.y} />)}
-        </svg>
-        <span>KEYPAL.</span>
-      </a>
-      <nav class="kp-tabs" aria-label="Main">
-        <a aria-current="page" href="/">Readme</a>
-        <a href="/docs">Docs</a>
-        <a href="/docs/api-reference/create-keys">API</a>
-        <a href={repo} rel="noopener noreferrer" target="_blank">GitHub</a>
-      </nav>
-      <a class="kp-nav-cta" href="/docs/getting-started/quick-start">Get started <span aria-hidden="true">↗</span></a>
-    </header>
+    <SiteNav current="readme" />
 
     <div class="kp-split">
       <!-- Left: fixed brand panel -->
       <aside class="kp-left">
         <div class="kp-scan" aria-hidden="true"></div>
-        <svg class="kp-key" aria-hidden="true" viewBox={`-10 -10 ${keyWidth + 20} ${keyHeight + 20}`}>
-          <defs>
-            <filter id="kp-grain" x="0" y="0" width="100%" height="100%">
-              <feTurbulence baseFrequency="1.4" numOctaves="2" seed="7" type="fractalNoise"></feTurbulence>
-              <feColorMatrix type="saturate" values="0"></feColorMatrix>
-              <feComponentTransfer><feFuncA type="discrete" tableValues="0 1"></feFuncA></feComponentTransfer>
-              <feComposite in2="SourceGraphic" operator="in"></feComposite>
-            </filter>
-          </defs>
-          <g filter="url(#kp-grain)">
-            {pixels.map((p) => <rect height={PIXEL - 1} width={PIXEL - 1} x={p.x} y={p.y} />)}
-          </g>
-        </svg>
+        <PixelKey animate class="kp-key" grain />
 
         <div class="kp-left-inner">
           <a class="kp-pill" href="/docs/storage/custom-storage">
@@ -197,7 +161,9 @@ const adapters = [
           <div class="kp-ctas">
             <a class="kp-btn kp-btn-solid" href="/docs/getting-started/quick-start">Get Started</a>
             <a class="kp-btn kp-btn-ghost" href={repo} rel="noopener noreferrer" target="_blank">
-              GitHub
+              <span aria-hidden="true" class="kp-star">★</span>
+              Star on GitHub
+              {stats && <span class="kp-btn-count">{formatStars(stats.stars)}</span>}
               <i aria-hidden="true" class="kp-cross kp-cross-tl"></i>
               <i aria-hidden="true" class="kp-cross kp-cross-br"></i>
             </a>
@@ -206,7 +172,7 @@ const adapters = [
 
         <footer class="kp-left-foot">
           <nav aria-label="Secondary">
-            <a href="/docs">Docs</a><span>/</span><a href={`${repo}/releases`} rel="noopener noreferrer" target="_blank">Changelog</a><span>/</span><a href={npm} rel="noopener noreferrer" target="_blank">npm</a>
+            <a href="/docs">Docs</a><span>/</span><a href="/changelog">Changelog</a><span>/</span><a href="/docs/community/contributing">Contributing</a><span>/</span><a href={npm} rel="noopener noreferrer" target="_blank">npm</a>
           </nav>
           <span class="kp-foot-mit">MIT</span>
         </footer>
@@ -336,6 +302,35 @@ const adapters = [
           </p>
         </section>
 
+        <section class="kp-block">
+          <h2 class="kp-label-line kp-label-big"><span>Open source</span></h2>
+          <div class="kp-oss">
+            <div class="kp-oss-main">
+              <p class="kp-sub">
+                keypal is MIT licensed and built in the open. Read the code, file an issue, or send a
+                pull request; the contributing guide covers running every database test locally.
+              </p>
+              {
+                stats && stats.contributors.length > 0 && (
+                  <div class="kp-avatars">
+                    {stats.contributors.map((c, i) => (
+                      <a href={c.url} rel="noopener noreferrer" style={`--i:${i}`} target="_blank" title={c.login}>
+                        <img alt={c.login} decoding="async" height="36" loading="lazy" src={c.avatar} width="36" />
+                      </a>
+                    ))}
+                  </div>
+                )
+              }
+            </div>
+            <div class="kp-oss-links">
+              <a href={repo} rel="noopener noreferrer" target="_blank"><span>Source code</span><span class="kp-oss-meta">{stats ? `★ ${formatStars(stats.stars)}` : "GitHub"}</span></a>
+              <a href={`${repo}/issues`} rel="noopener noreferrer" target="_blank"><span>Issues</span><span class="kp-oss-meta">GitHub</span></a>
+              <a href="/docs/community/contributing"><span>Contributing guide</span><span class="kp-oss-meta">Docs</span></a>
+              <a href="/changelog"><span>Changelog</span><span class="kp-oss-meta">Releases</span></a>
+            </div>
+          </div>
+        </section>
+
         <section class="kp-block kp-end">
           <p class="kp-end-line">Ship API keys you'd trust in production, this afternoon.</p>
           <div class="kp-end-stats kp-mono">
@@ -353,12 +348,12 @@ const adapters = [
       </main>
     </div>
   </div>
+  <SiteFooter slot="footer" />
 </PageLayout>
 
 <style is:global>
   /* The landing page draws its own top bar; hide the docs header here only. */
-  body:has([data-kp-landing]) > header,
-  body:has([data-kp-landing]) > footer {
+  body:has([data-kp-landing]) > header {
     display: none !important;
   }
 </style>
@@ -387,7 +382,6 @@ const adapters = [
     --kp-panel: oklch(0.975 0 0);
   }
   .kp-mono,
-  .kp-nav,
   .kp-label-line,
   .kp-num,
   .kp-chip,
@@ -402,84 +396,6 @@ const adapters = [
     letter-spacing: 0.14em;
     text-transform: uppercase;
     color: var(--kp-dim);
-  }
-
-  /* Top bar */
-  .kp-nav {
-    position: sticky;
-    top: 0;
-    z-index: 30;
-    display: grid;
-    grid-template-columns: 1fr auto;
-    align-items: stretch;
-    height: 3.5rem;
-    background: var(--kp-bg);
-    border-bottom: 1px solid var(--kp-line);
-  }
-  @media (min-width: 1024px) {
-    .kp-nav {
-      grid-template-columns: 40% 1fr auto;
-    }
-  }
-  .kp-mark {
-    width: 2.1rem;
-    height: auto;
-    fill: currentColor;
-  }
-  .kp-brand {
-    display: flex;
-    align-items: center;
-    gap: 0.6rem;
-    padding-inline: 1.25rem;
-    font-family: var(--blume-font-body);
-    font-weight: 500;
-    letter-spacing: 0.02em;
-    font-size: 1.05rem;
-  }
-  .kp-tabs {
-    display: none;
-  }
-  @media (min-width: 1024px) {
-    .kp-tabs {
-      display: grid;
-      grid-auto-flow: column;
-      grid-auto-columns: 1fr;
-      border-left: 1px solid var(--kp-line);
-    }
-  }
-  .kp-tabs a {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    font-size: 0.75rem;
-    letter-spacing: 0.14em;
-    text-transform: uppercase;
-    color: var(--kp-dim);
-    border-right: 1px solid var(--kp-line);
-    transition: color 150ms, background-color 150ms;
-  }
-  .kp-tabs a:hover {
-    color: var(--kp-fg);
-    background: var(--kp-panel);
-  }
-  .kp-tabs a[aria-current="page"] {
-    color: var(--kp-fg);
-    box-shadow: inset 0 -2px 0 var(--kp-fg);
-  }
-  .kp-nav-cta {
-    display: flex;
-    align-items: center;
-    gap: 0.5rem;
-    padding-inline: 1.5rem;
-    background: var(--kp-fg);
-    color: var(--kp-bg);
-    font-size: 0.75rem;
-    letter-spacing: 0.14em;
-    text-transform: uppercase;
-    transition: opacity 150ms;
-  }
-  .kp-nav-cta:hover {
-    opacity: 0.85;
   }
 
   /* Split layout */
@@ -518,14 +434,14 @@ const adapters = [
     background: repeating-linear-gradient(90deg, var(--kp-line-soft) 0 1px, transparent 1px 7px);
     mask-image: radial-gradient(ellipse 55% 50% at 60% 45%, #000 0%, transparent 70%);
   }
-  .kp-key {
+  .kp-left :global(.kp-key) {
     position: absolute;
     z-index: -1;
     top: 14%;
     left: 8%;
     width: 78%;
     max-width: 30rem;
-    fill: var(--kp-faint);
+    color: var(--kp-faint);
     opacity: 0.55;
     transform: rotate(-8deg);
     animation: kp-float 9s ease-in-out infinite;
@@ -536,7 +452,7 @@ const adapters = [
     }
   }
   @media (prefers-reduced-motion: reduce) {
-    .kp-key {
+    .kp-left :global(.kp-key) {
       animation: none;
     }
   }
@@ -1078,6 +994,178 @@ const adapters = [
   .kp-end .kp-ctas {
     margin-top: 2rem;
   }
+
+  /* Hero GitHub button */
+  .kp-star {
+    display: inline-block;
+    transition: transform 500ms cubic-bezier(0.2, 0.7, 0.2, 1);
+  }
+  .kp-btn-ghost:hover .kp-star {
+    transform: rotate(144deg) scale(1.15);
+  }
+  .kp-btn-count {
+    padding-left: 0.6rem;
+    border-left: 1px solid var(--kp-line);
+    font-family: var(--blume-font-mono);
+    font-size: 0.8rem;
+    color: var(--kp-dim);
+  }
+  .kp-btn-ghost .kp-cross {
+    transition: transform 220ms cubic-bezier(0.2, 0.7, 0.2, 1);
+  }
+  .kp-btn-ghost:hover .kp-cross-tl {
+    transform: translate(-3px, -3px);
+  }
+  .kp-btn-ghost:hover .kp-cross-br {
+    transform: translate(3px, 3px);
+  }
+  .kp-btn-solid::after {
+    content: "→";
+    margin-left: -0.2rem;
+    width: 0;
+    opacity: 0;
+    overflow: hidden;
+    transition: width 200ms, opacity 200ms, margin 200ms;
+  }
+  .kp-btn-solid:hover::after {
+    width: 1rem;
+    margin-left: 0.15rem;
+    opacity: 1;
+  }
+
+  /* Spotlight that follows the pointer across feature cells */
+  .kp-cell::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    opacity: 0;
+    background: radial-gradient(240px circle at var(--mx, 50%) var(--my, 50%), color-mix(in oklch, var(--kp-fg) 7%, transparent), transparent 70%);
+    transition: opacity 250ms;
+  }
+  .kp-cell:hover::before {
+    opacity: 1;
+  }
+  .kp-cell:hover .kp-chip {
+    border-style: solid;
+    color: var(--kp-fg);
+  }
+  .kp-chip {
+    transition: color 200ms, border-color 200ms;
+  }
+  .kp-marquee:hover .kp-marquee-track {
+    animation-play-state: paused;
+  }
+  .kp-marquee-track span {
+    transition: color 200ms;
+  }
+  .kp-marquee-track span:hover {
+    color: var(--kp-fg);
+  }
+  .kp-code-body:not([hidden]),
+  .kp-install-row:not([hidden]) {
+    animation: kp-fade 260ms ease-out;
+  }
+  @keyframes kp-fade {
+    from {
+      opacity: 0;
+      transform: translateY(3px);
+    }
+  }
+  .kp-adapters a {
+    position: relative;
+  }
+  .kp-adapters a::after {
+    content: "→";
+    font-family: var(--blume-font-mono);
+    font-size: 0.8rem;
+    color: var(--kp-faint);
+    transition: transform 200ms, color 200ms;
+  }
+  .kp-adapters a:hover::after {
+    transform: translateX(3px);
+    color: var(--kp-fg);
+  }
+
+  /* Open source */
+  .kp-oss {
+    display: grid;
+    gap: 2rem;
+    margin-top: 2rem;
+  }
+  @media (min-width: 1100px) {
+    .kp-oss {
+      grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
+      align-items: start;
+    }
+  }
+  .kp-avatars {
+    display: flex;
+    flex-wrap: wrap;
+    margin-top: 1.5rem;
+    padding-left: 0.5rem;
+  }
+  .kp-avatars a {
+    margin-left: -0.5rem;
+    border: 2px solid var(--kp-bg);
+    border-radius: 999px;
+    transition: transform 200ms cubic-bezier(0.2, 0.7, 0.2, 1);
+    animation: kp-pop 400ms cubic-bezier(0.2, 0.7, 0.2, 1) both;
+    animation-delay: calc(var(--i) * 40ms);
+  }
+  .kp-avatars a:hover {
+    transform: translateY(-4px);
+    z-index: 1;
+  }
+  .kp-avatars img {
+    display: block;
+    width: 36px;
+    height: 36px;
+    border-radius: 999px;
+    filter: grayscale(1);
+    transition: filter 200ms;
+  }
+  .kp-avatars a:hover img {
+    filter: none;
+  }
+  @keyframes kp-pop {
+    from {
+      opacity: 0;
+      transform: scale(0.8);
+    }
+  }
+  .kp-oss-links {
+    display: grid;
+    border-top: 1px solid var(--kp-line);
+  }
+  .kp-oss-links a {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 1rem;
+    padding: 0.95rem 0.25rem;
+    border-bottom: 1px solid var(--kp-line);
+    font-size: 0.98rem;
+    transition: padding 200ms, background-color 200ms;
+  }
+  .kp-oss-links a:hover {
+    padding-inline: 0.75rem;
+    background: var(--kp-panel);
+  }
+  .kp-oss-meta {
+    font-family: var(--blume-font-mono);
+    font-size: 0.72rem;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    color: var(--kp-faint);
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .kp-avatars a,
+    .kp-code-body:not([hidden]),
+    .kp-install-row:not([hidden]) {
+      animation: none;
+    }
+  }
 </style>
 
 <script>
@@ -1109,6 +1197,14 @@ const adapters = [
           next.focus();
         }
       });
+    });
+  }
+
+  for (const cell of document.querySelectorAll<HTMLElement>(".kp-cell")) {
+    cell.addEventListener("pointermove", (event) => {
+      const box = cell.getBoundingClientRect();
+      cell.style.setProperty("--mx", `${event.clientX - box.left}px`);
+      cell.style.setProperty("--my", `${event.clientY - box.top}px`);
     });
   }
 

@@ -1,4 +1,5 @@
 import { defineConfig } from "blume";
+import { filesystem, githubReleases } from "blume/sources";
 
 export default defineConfig({
 	title: "keypal",
@@ -7,6 +8,17 @@ export default defineConfig({
 	logo: { image: "/logo.svg", text: "keypal", href: "/" },
 	// Every docs page lives under /docs; the landing page at / is pages/index.astro.
 	basePath: "/docs",
+	content: {
+		sources: [
+			filesystem({ root: "docs" }),
+			// Release notes on GitHub are the changelog: /docs/changelog.
+			githubReleases({ owner: "izadoesdev", repo: "keypal", prefix: "changelog" }),
+		],
+	},
+	changelog: {
+		title: "Changelog",
+		description: "Every keypal release, straight from the release notes on GitHub.",
+	},
 	deployment: { site: "https://keypal.dev" },
 	github: { owner: "izadoesdev", repo: "keypal", dir: "apps/docs" },
 	navigation: {

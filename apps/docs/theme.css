@@ -28,3 +28,25 @@ main h1 {
 	font-weight: 500;
 	letter-spacing: -0.015em;
 }
+
+/* Chrome in the landing page's voice: mono, uppercase labels. */
+body > header a.rounded-full {
+	font-family: var(--blume-font-mono);
+	font-size: 0.72rem;
+	font-weight: 400;
+	letter-spacing: 0.14em;
+	text-transform: uppercase;
+}
+
+body > header {
+	border-bottom: 1px solid var(--blume-border);
+}
+
+.blume-nav-heading {
+	font-family: var(--blume-font-mono);
+	font-size: 0.7rem !important;
+	font-weight: 400 !important;
+	letter-spacing: 0.14em;
+	text-transform: uppercase;
+	color: var(--blume-muted-foreground) !important;
+}

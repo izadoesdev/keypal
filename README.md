@@ -6,6 +6,8 @@
 
 A TypeScript library for secure API key management with cryptographic hashing, expiration, scopes, and pluggable storage.
 
+**Documentation: [keypal.dev](https://keypal.dev)** · [Quick start](https://keypal.dev/docs/getting-started/quick-start) · [Changelog](https://keypal.dev/changelog) · [Contributing](CONTRIBUTING.md)
+
 ## Features
 
 - **Secure by Default**: SHA-256/SHA-512 hashing with optional salt and timing-safe comparison
@@ -1071,6 +1073,10 @@ type VerifyResult<TKey = ApiKeyRecord> = {
   errorCode?: ApiKeyErrorCode
 }
 ```
+
+## Contributing
+
+Issues and pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) for setup and the database test suites.
 
 ## License
 

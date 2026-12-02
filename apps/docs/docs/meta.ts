@@ -8,5 +8,6 @@ export default defineMeta({
 		"storage",
 		"api-reference",
 		"utilities",
+		"community",
 	],
 });

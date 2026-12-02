@@ -115,7 +115,7 @@ const result = await keys.verify(request.headers)
 // result.record has your row's type, e.g. result.record.organizationId
 ```
 
-Your table's `keyHash` values must be what `keys.hashKey(secret)` returns with the same `salt` and `algorithm`. Creating and revoking keys stays in your code: `keys.generateKey()` gives you a new secret and `keys.hashKey()` its hash to store. keypal's own management methods (`create`, `revoke`, `list`, and the rest) throw `STORAGE_NOT_SUPPORTED` in this mode.
+Your table's `keyHash` values must be what `keys.hashKey(secret)` returns with the same `salt` and `algorithm`. Creating and revoking keys stays in your code: `keys.generateKey()` gives you a new secret and `keys.hashKey()` its hash to store. keypal's own management methods (`create`, `revoke`, `list`, and the rest) throw `STORAGE_NOT_SUPPORTED` in this mode. The exception is `updateLastUsed`, which works when you pass `update`.
 
 ## Next
 

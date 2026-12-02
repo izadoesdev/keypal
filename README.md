@@ -443,7 +443,7 @@ const expirationDate = getExpirationTime('2025-12-31T00:00:00.000Z') // Date | n
 
 // Whether a stored key may be used, for keys you look up yourself.
 // 'revoked' wins over 'expired', which wins over 'disabled'.
-// An expiry that cannot be parsed counts as expired.
+// A non-empty expiry that cannot be parsed counts as expired; "" means no expiry.
 const status = getKeyStatus(row) // 'active' | 'revoked' | 'expired' | 'disabled'
 
 // Extract key from headers. With `prefix`, a header holding a key with that
@@ -1066,7 +1066,16 @@ type ApiKeyRecord = {
   tags?: string[]
 }
 
-type VerifyResult<TKey = ApiKeyRecord> = {
+// The fields verify reads. Rows from your own table must have them.
+type VerifiableKey = {
+  id: string
+  keyHash: string
+  enabled?: boolean | null
+  expiresAt?: Date | string | null
+  revokedAt?: Date | string | null
+}
+
+type VerifyResult<TKey extends VerifiableKey = ApiKeyRecord> = {
   valid: boolean
   record?: TKey
   error?: string

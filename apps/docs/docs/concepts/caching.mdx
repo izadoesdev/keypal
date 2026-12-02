@@ -52,7 +52,7 @@ const cache = new MemoryCache({
 const keys = createKeys({ storage: 'redis', redis, cache })
 
 // On shutdown, stop the cleanup timer.
-cache.dispose()
+process.on('SIGTERM', () => cache.dispose())
 ```
 
 The cleanup timer doesn't keep Node.js running on its own, so `dispose()` matters mostly in tests and hot-reloading servers that create many caches.

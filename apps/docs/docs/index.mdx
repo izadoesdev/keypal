@@ -2,7 +2,7 @@
 title: keypal documentation
 sidebar:
   label: Introduction
-description: "keypal is API key authentication for TypeScript: issue keys, verify them on every request, scope and revoke them, stored in the database you run."
+description: "keypal is API key authentication for TypeScript: issue keys, verify them on every request, scope and revoke them, with memory, Redis or SQL storage."
 ---
 
 keypal issues API keys, stores only their hashes, and checks incoming requests against them. It reads the key from the request headers, rejects keys that are unknown, revoked, expired, or disabled, and gives you the stored record so you can check its scopes.

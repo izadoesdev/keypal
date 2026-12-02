@@ -65,7 +65,7 @@ Checks run in this order; the first failure is returned.
 | `INVALID_FORMAT` | The key doesn't start with the configured `prefix`, or is longer than 512 characters (or than `prefix` + `length`, if that is longer). Rejected before hashing. |
 | `INVALID_KEY` | No stored key has this hash. |
 | `REVOKED` | `revokedAt` is set. Rotated keys are revoked. |
-| `EXPIRED` | `expiresAt` is now or in the past, or can't be parsed. |
+| `EXPIRED` | `expiresAt` is now or in the past, or is a non-empty value that can't be parsed. |
 | `DISABLED` | `enabled` is `false`. |
 
 A key that is revoked, expired and disabled reports `REVOKED`; expired and disabled reports `EXPIRED`. From `INVALID_KEY` on, a failure also removes the key's cache entry.
@@ -82,7 +82,8 @@ import { ApiKeyErrorCode } from 'keypal'
 const result = await keys.verify(request.headers)
 
 if (!result.valid) {
-  const status = result.errorCode === ApiKeyErrorCode.MISSING_KEY ? 401 : 403
+  // A disabled key is known but turned off; every other failure is bad credentials.
+  const status = result.errorCode === ApiKeyErrorCode.DISABLED ? 403 : 401
   return Response.json({ error: result.error }, { status })
 }
 

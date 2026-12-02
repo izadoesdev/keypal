@@ -6,8 +6,11 @@ The short version:
 
 ```bash
 bun install
+bunx lefthook install         # once, to enable the pre-commit hook
 docker compose up -d          # Redis and Postgres for the adapter tests
-bun run test                  # everything; see the guide for single suites
+DATABASE_URL="${DATABASE_URL:-postgresql://keypal:keypal_dev@localhost:5435/keypal_prisma}" \
+  bunx prisma db push         # once, creates the Prisma test schema
+bunx vitest run               # every suite; see the guide for single suites
 ```
 
 - Search issues first, and open one before large changes.

@@ -71,7 +71,7 @@ To build `resources` maps, see [ResourceBuilder](/utilities/resource-builder). F
 isExpired(record: { expiresAt?: Date | string | null }): boolean
 ```
 
-`true` when `expiresAt` is now or in the past, or can't be parsed. `false` when it is unset or `null`.
+`true` when `expiresAt` is now or in the past, or is a non-empty value that can't be parsed. `false` when it is unset, `null`, or an empty string.
 
 ## Functions without a manager
 

@@ -40,7 +40,7 @@ await keys.revoke(record.id, {
 })
 ```
 
-`create(input, context)`, `rotate(id, input, context)`, `revoke`, `revokeAll`, `enable`, and `disable` all accept it. Its fields override `auditContext`, and the two `metadata` objects are merged.
+`create(input, context)`, `rotate(id, input, context)`, `revoke`, `revokeAll`, `enable`, and `disable` all accept it. Its fields override `auditContext`, and the two `metadata` objects are merged. For `rotate`, the context goes on the `rotated` entry only; the `created` entry for the new key gets `auditContext` but not the per-call context.
 
 ## What an entry holds
 

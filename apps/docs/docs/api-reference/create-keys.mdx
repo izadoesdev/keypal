@@ -1,6 +1,6 @@
 ---
 title: createKeys()
-description: "Create a keypal manager with createKeys: every option it accepts, its default, and the errors it throws for a bad prefix, length or storage setup."
+description: "Create a keypal manager with createKeys: every option it accepts, its default, and the errors it throws for a bad length, alphabet or storage setup."
 ---
 
 ## Signature
@@ -111,7 +111,7 @@ For what each option does in practice, see [Configuration](/getting-started/conf
 
 `createKeys` throws synchronously when:
 
-- `length` is not a positive integer, or `alphabet` has fewer than 2 distinct characters or more than 256 characters (`RangeError`).
+- `length` is not a positive integer, or `alphabet` has fewer than 2 distinct characters or more than 256 characters, or contains emoji or other characters outside the Basic Multilingual Plane (`RangeError`).
 - `storage: "redis"` or `cache: "redis"` is set without `redis`.
 - `storage: "redis"` gets a client without `pipeline`, i.e. not an ioredis client.
 
@@ -130,6 +130,8 @@ const keys = createKeys({
 
 ```typescript title="Verify against your own table"
 import { createKeys } from 'keypal'
+
+// `db` is your Prisma Client; `request` is the incoming Request.
 
 const keys = createKeys({
   prefix: 'sk_',

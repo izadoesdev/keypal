@@ -13,7 +13,8 @@ Copy this into your agent to add API keys to an app:
 Add API key authentication to this app with the keypal npm package.
 Read https://keypal.dev/llms-full.txt before writing code, store keys
 with the adapter that matches our database, and protect our API routes
-with keys.verify(req.headers).
+with keys.verify(req.headers): reject the request unless result.valid
+is true, and read the owner from result.record.
 ```
 
 ## Files for agents

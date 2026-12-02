@@ -62,7 +62,7 @@ After `revokedKeyTtl` passes, Redis has deleted the record, so `verify` returns 
 | `cache` | `false` | `true` for an in-memory cache, `'redis'` for a Redis cache, or your own `Cache` object. |
 | `cacheTtl` | `60` | Seconds a cache entry lives. |
 
-The cache maps a key's hash to its id, and `verify` still reads the key by id on every call. It only saves work with Redis storage and `cache: true`. Leave it off otherwise. [Caching](/concepts/caching) explains why.
+The cache maps a key's hash to its id, and `verify` still reads the key by id on every call. It only saves work with Redis storage and an in-process cache: `cache: true`, or your own local `Cache` such as a `MemoryCache`. A Redis-backed cache costs the round trip it saves. Leave it off otherwise. [Caching](/concepts/caching) explains why.
 
 ## Reading keys from headers
 
@@ -80,7 +80,7 @@ With a `prefix` set, the first header whose value starts with the prefix wins, s
 | `autoTrackUsage` | `true` | Write the key's `lastUsedAt` after each successful `verify`. |
 | `usageTrackingInterval` | `60` | Minimum seconds between `lastUsedAt` writes for the same key. `0` writes on every verify. |
 
-Writes happen in the background and never delay or fail a `verify`; a failed write is logged and retried on a later verify. Each manager instance tracks its own write times, so several servers can each write once per interval. One manager tracks up to 10,000 keys at a time; past that, a key not yet tracked is skipped until a slot frees up.
+Writes happen in the background and never delay or fail a `verify`; a failed write is logged and retried on a later verify. Each manager instance tracks its own write times, so several servers can each write once per interval. With a positive `usageTrackingInterval`, one manager tracks up to 10,000 keys at a time; past that, a key not yet tracked is skipped until a slot frees up. With `0`, nothing is tracked and every verify writes, with no cap.
 
 Tracking is off when the storage has no `update` method, as with a lookup that leaves it out. Pass `skipTracking: true` to `verify` to skip it for one call.
 

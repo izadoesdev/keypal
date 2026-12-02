@@ -18,16 +18,17 @@ keypal uses [Bun](https://bun.sh) for installs and scripts and [Vitest](https://
 git clone https://github.com/izadoesdev/keypal
 cd keypal
 bun install
+bunx lefthook install  # once, enables the pre-commit hook
 
 # Everything that doesn't need a database
-bun run test \
+bunx vitest run \
   --exclude '**/redis.test.ts' \
   --exclude '**/drizzle.test.ts' \
   --exclude '**/kysely.test.ts' \
   --exclude '**/prisma.test.ts'
 ```
 
-That covers key generation, hashing, verification, scopes, the manager, and the memory store.
+`bun run test` starts Vitest in watch mode; `bunx vitest run` runs once and exits. That covers key generation, hashing, verification, scopes, the manager, and the memory store.
 
 ## Test against the databases
 
@@ -42,11 +43,17 @@ docker compose up -d
 | Redis | 6379 | `bun run test:redis` |
 | Postgres for Kysely | 5433 | `bun run test:kysely` |
 | Postgres for Drizzle | 5434 | `bun run test:drizzle` |
-| Postgres for Prisma | 5435 | `bunx prisma db push` then `bun run test:prisma` |
+| Postgres for Prisma | 5435 | `bun run test:prisma`, after creating the schema once (below) |
 
 :::warning
 The Redis tests clear the database they connect to. Point them at the Compose container, or set `REDIS_HOST` and `REDIS_PORT` to a Redis that holds nothing you need.
 :::
+
+The Prisma suite needs its schema pushed once. `prisma/schema.prisma` reads `DATABASE_URL`, so set it to the Compose database unless you already point it elsewhere:
+
+```bash
+DATABASE_URL="${DATABASE_URL:-postgresql://keypal:keypal_dev@localhost:5435/keypal_prisma}" bunx prisma db push
+```
 
 Each Postgres suite also reads `DATABASE_URL` if you'd rather use your own server.
 
@@ -54,7 +61,7 @@ Each Postgres suite also reads `DATABASE_URL` if you'd rather use your own serve
 
 - Keep key generation and hashing byte-for-byte compatible. `src/core/compat.test.ts` pins hashes from earlier releases; if it fails, existing users' keys would stop verifying.
 - Add a test that fails without your change. Storage changes belong in the shared contracts in `src/storage/store-contract.ts`, so every adapter is held to them.
-- Run `bun run typecheck` and `bunx ultracite check` before you push. The pre-commit hook formats staged files for you.
+- Run `bun run typecheck` and `bunx ultracite check` before you push. The pre-commit hook formats staged files for you once you've run `bunx lefthook install`.
 - Update the docs in `apps/docs/docs` when behavior changes. Run them locally with `cd apps/docs && bun install && bun run dev`.
 
 ## Pull requests

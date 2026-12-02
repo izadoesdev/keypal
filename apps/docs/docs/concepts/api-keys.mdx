@@ -27,7 +27,7 @@ To compare a key with a hash you already hold, `keys.validateKey(key, hash)` use
 | `expiresAt` | you | When the key stops working, or `null`. See [Expiration](/concepts/expiration). |
 | `enabled` | you, `enable`, `disable` | `false` turns the key off without revoking it. Defaults to `true`. |
 | `createdAt` | keypal | ISO timestamp. |
-| `lastUsedAt` | keypal | ISO timestamp of a recent successful verify, written at most once per `usageTrackingInterval`. |
+| `lastUsedAt` | keypal | ISO timestamp of a recent successful verify, written at most once per `usageTrackingInterval` by each manager instance, so several servers can each write within one interval. |
 | `revokedAt` | `revoke`, `rotate` | When the key was revoked. |
 | `rotatedTo` | `rotate` | Id of the key that replaced this one. |
 
@@ -62,7 +62,7 @@ await keys.revokeAll('user_123')      // revokes every remaining key the owner h
 
 **Disable** when you may want the key back. **Revoke** when you don't: a revoked key cannot be enabled, rotated, or revoked again. These calls throw `ALREADY_REVOKED`, `CANNOT_MODIFY_REVOKED`, `ALREADY_ENABLED`, or `ALREADY_DISABLED` when the key is already in that state.
 
-**Rotate** issues a new key that copies the old one's settings, including being disabled. Fields you pass replace the copied ones, so `keys.rotate(id, { expiresAt: null })` clears an expiry. The old key is revoked in the same call, with `rotatedTo` pointing at the new one. There is no overlap period, so hand the new key to the client before old requests stop working.
+**Rotate** issues a new key that copies the old one's settings, including being disabled. Fields you pass replace the copied ones, so `keys.rotate(id, { expiresAt: null })` clears an expiry. The old key is revoked in the same call, with `rotatedTo` pointing at the new one. There is no overlap period: the old key fails `verify` as soon as `rotate` returns. If clients need time to switch, `create` a replacement instead, hand it over, and `revoke` the old key once they have moved.
 
 Revocation is soft: the record stays in storage with `revokedAt` set, so you can still list it and see its audit history. With `storage: 'redis'`, Redis deletes revoked records after `revokedKeyTtl` (7 days by default).
 

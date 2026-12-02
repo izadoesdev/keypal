@@ -26,7 +26,7 @@ The core package has no storage dependencies. Each adapter has its own import pa
 
 Drizzle, Kysely and Prisma share one storage layer, so they behave the same way.
 
-By default a key is one row with three columns: `id`, `keyHash`, and `metadata`, a JSON column holding every other field (`ownerId`, `name`, `scopes`, `tags`, `expiresAt`, `revokedAt`, and the rest). Each adapter's page shows the table to create.
+By default a key is one row with three columns: `id`, `keyHash`, and `metadata`, holding every other field (`ownerId`, `name`, `scopes`, `tags`, `expiresAt`, `revokedAt`, and the rest) as JSON. It is a `JSONB` column on PostgreSQL, `JSON` on MySQL and MariaDB, and `TEXT` holding JSON on SQLite. Each adapter's page shows the table to create.
 
 `keyHash` should be unique and indexed: `verify` looks keys up by it on every call.
 
@@ -54,7 +54,9 @@ The audit log table (`auditLogTable` on Drizzle and Kysely, `auditLogModel` on P
 
 ### Owner and tag queries
 
-On PostgreSQL, finding keys by owner or tag runs in SQL against the JSON column. On MySQL, MariaDB and SQLite, `list(ownerId)`, `findByTag` and `revokeAll` read the whole table and filter in your process. For large tables on those databases, turn on `flattenMetadata` and index the owner column, so owner lookups run in SQL.
+On PostgreSQL, finding keys by owner or tag runs in SQL against the JSON column. On MySQL, MariaDB and SQLite with the default `metadata` column, `list(ownerId)`, `findByTag` and `revokeAll` read the whole table and filter in your process.
+
+With `flattenMetadata` and an indexed owner column, `list(ownerId)` and `revokeAll` filter by owner in SQL on every database, and a tag lookup given an owner reads only that owner's rows. A tag lookup without an owner still reads the whole table on MySQL, MariaDB and SQLite. Turn it on for large tables on those databases.
 
 ## Caching
 

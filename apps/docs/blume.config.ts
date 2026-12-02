@@ -4,14 +4,14 @@ import { filesystem, githubReleases } from "blume/sources";
 export default defineConfig({
 	title: "keypal",
 	description:
-		"API key authentication for TypeScript. Issue keys, verify them on every request, scope and revoke them, with keys kept in the database you already run.",
+		"API key authentication for TypeScript. Issue keys, verify them on every request, scope and revoke them, storing only key hashes in the database you run.",
 	logo: { image: "/logo.svg", text: "keypal", href: "/" },
 	// Every docs page lives under /docs; the landing page at / is pages/index.astro.
 	basePath: "/docs",
 	content: {
 		sources: [
 			filesystem({ root: "docs" }),
-			// Release notes on GitHub are the changelog: /docs/changelog.
+			// Release notes on GitHub are the changelog, at /changelog.
 			githubReleases({ owner: "izadoesdev", repo: "keypal", prefix: "changelog" }),
 		],
 	},

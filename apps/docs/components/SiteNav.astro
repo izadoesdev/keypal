@@ -152,6 +152,19 @@ const tabs = [
 		text-transform: uppercase;
 		transition: opacity 150ms;
 	}
+	@media (max-width: 420px) {
+		.kp-nav-brand {
+			padding-inline: 0.9rem;
+		}
+		.kp-nav-docs,
+		.kp-nav-cta {
+			padding-inline: 0.8rem;
+			letter-spacing: 0.08em;
+		}
+		.kp-nav-cta span {
+			display: none;
+		}
+	}
 	.kp-nav-cta span {
 		transition: transform 200ms;
 	}

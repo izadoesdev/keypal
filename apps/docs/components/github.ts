@@ -45,13 +45,24 @@ export function getRepoStats(): Promise<RepoStats | null> {
 	return cached;
 }
 
-/** 3045 → "3k", 18900000 → "18.9M". */
+/** 3045 → "3k", 18900000 → "18.9M", 999999 → "1M" (not "1000k"). */
 export function formatCount(n: number): string {
-	const units: [number, string][] = [[1e6, "M"], [1e3, "k"]];
-	for (const [size, suffix] of units) {
-		if (n >= size) {
-			return `${(n / size).toFixed(1).replace(/\.0$/, "")}${suffix}`;
+	const units: [number, string][] = [
+		[1e9, "B"],
+		[1e6, "M"],
+		[1e3, "k"],
+	];
+	for (const [index, [size, suffix]] of units.entries()) {
+		if (n < size) {
+			continue;
 		}
+		const rounded = Number((n / size).toFixed(1));
+		// Rounding can reach the next unit up: 999,950 is "1M", not "1000k".
+		const bigger = units[index - 1];
+		if (rounded >= 1000 && bigger) {
+			return `${Number((n / bigger[0]).toFixed(1))}${bigger[1]}`;
+		}
+		return `${rounded}${suffix}`;
 	}
 	return String(n);
 }

@@ -55,7 +55,7 @@ getKeyStatus(
 ): 'active' | 'revoked' | 'expired' | 'disabled'
 ```
 
-- `isExpired` is `true` when `expiresAt` is at or before `now` (default `Date.now()`), or can't be parsed. Unset or `null` is never expired.
+- `isExpired` is `true` when `expiresAt` is at or before `now` (default `Date.now()`), or is a non-empty value that can't be parsed. Unset, `null`, or an empty string is never expired.
 - `getExpirationTime` returns `expiresAt` as a `Date`, or `null` when unset. It doesn't validate the string.
 - `getKeyStatus` is the rule `verify` uses: revoked wins over expired, and expired over disabled.
 

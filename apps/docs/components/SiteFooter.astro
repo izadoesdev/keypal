@@ -159,6 +159,14 @@ const external = (href: string) => href.startsWith("http");
 	.kp-foot-star:hover > span:first-child {
 		animation: kp-spin 700ms cubic-bezier(0.2, 0.7, 0.2, 1);
 	}
+	@media (prefers-reduced-motion: reduce) {
+		.kp-foot-star:hover > span:first-child {
+			animation: none;
+		}
+		.kp-foot-col a {
+			transition: none;
+		}
+	}
 	@keyframes kp-spin {
 		to {
 			transform: rotate(144deg) scale(1.15);

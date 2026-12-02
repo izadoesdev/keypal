@@ -65,11 +65,11 @@ await db.insert(apiKeys).values({
 })
 ```
 
-In this mode keypal doesn't own your table: `create`, `revoke`, `rotate`, `list`, `enable`, `disable` and the audit log methods throw `STORAGE_NOT_SUPPORTED`. Scope checks such as `keys.hasScope(record, 'read')` work on your rows if they have `scopes` and `resources`.
+In this mode keypal doesn't own your table: `create`, `revoke`, `rotate`, `list`, `enable` and `disable` throw `STORAGE_NOT_SUPPORTED`. The audit log methods throw `AUDIT_LOGGING_DISABLED` unless `auditLogs: true` is set, and `STORAGE_NOT_SUPPORTED` when it is. `updateLastUsed` works when the lookup has `update`. Scope checks such as `keys.hasScope(record, 'read')` work on your rows if they have `scopes` and `resources`.
 
 ## Write a full storage adapter
 
-A full adapter implements the `Storage` type from `keypal`. keypal treats any object with a `save` method as a full adapter.
+A full adapter implements the `Storage` type from `keypal`. keypal treats an object as a full adapter only when it has every one of `save`, `findById`, `findByOwner`, `findByTags`, `findByTag`, `update`, `delete` and `deleteByOwner`; anything less is used as a lookup.
 
 ```ts
 import type {

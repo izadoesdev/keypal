@@ -179,20 +179,19 @@ const adapters = [
       </aside>
 
       <!-- Right: the readme -->
-      <main class="kp-right">
+      <div class="kp-right">
         <section class="kp-block">
           <h2 class="kp-label-line"><span>Readme</span></h2>
           <p class="kp-lead">
             API keys that live <b>inside your app</b>. Issue them, check them on every request, scope
-            them, and revoke them everywhere at once. One dependency, typed end to end, with keys
-            stored in <b>the database you already run</b>.
+            them, and revoke them everywhere at once. One dependency, typed end to end, with only key hashes stored in <b>the database you already run</b>.
           </p>
 
           <div class="kp-install" data-tabs>
             <div class="kp-install-tabs" role="tablist" aria-label="Install">
               {
                 installs.map((item, i) => (
-                  <button aria-controls={`kp-i-${item.id}`} aria-selected={i === 0 ? "true" : "false"} data-tab={item.id} role="tab" type="button">
+                  <button aria-controls={`kp-i-${item.id}`} id={`kp-it-${item.id}`} aria-selected={i === 0 ? "true" : "false"} data-tab={item.id} role="tab" type="button">
                     {item.label}
                   </button>
                 ))
@@ -200,7 +199,7 @@ const adapters = [
             </div>
             {
               installs.map((item, i) => (
-                <div class="kp-install-row" data-panel={item.id} hidden={i !== 0} id={`kp-i-${item.id}`} role="tabpanel">
+                <div class="kp-install-row" data-panel={item.id} hidden={i !== 0} id={`kp-i-${item.id}`} aria-labelledby={`kp-it-${item.id}`} role="tabpanel">
                   <code>
                     {item.id === "npm" || item.id === "pnpm" || item.id === "bun" ? (
                       <>
@@ -260,17 +259,17 @@ const adapters = [
               <div class="kp-code-file" data-file>{examples[0]?.file}</div>
               {
                 examples.map((ex, i) => (
-                  <div class="kp-code-body" data-panel={ex.id} hidden={i !== 0} id={`kp-c-${ex.id}`} role="tabpanel">
+                  <div class="kp-code-body" data-panel={ex.id} hidden={i !== 0} id={`kp-c-${ex.id}`} aria-labelledby={`kp-ct-${ex.id}`} role="tabpanel">
                     <CodeBlock code={ex.code} icons={false} lang="ts" />
                   </div>
                 ))
               }
             </div>
             <div class="kp-code-side">
-              <div role="tablist" aria-label="Examples" aria-orientation="vertical">
+              <div role="tablist" aria-label="Examples">
                 {
                   examples.map((ex, i) => (
-                    <button aria-controls={`kp-c-${ex.id}`} aria-selected={i === 0 ? "true" : "false"} data-file={ex.file} data-note={ex.note} data-tab={ex.id} role="tab" type="button">
+                    <button aria-controls={`kp-c-${ex.id}`} id={`kp-ct-${ex.id}`} aria-selected={i === 0 ? "true" : "false"} data-file={ex.file} data-note={ex.note} data-tab={ex.id} role="tab" type="button">
                       {ex.label}
                     </button>
                   ))
@@ -347,9 +346,10 @@ const adapters = [
             </a>
           </div>
         </section>
-      </main>
+      </div>
     </div>
   </div>
+  <p aria-live="polite" class="kp-sr" data-copy-status></p>
   <SiteFooter slot="footer" />
 </PageLayout>
 
@@ -561,7 +561,8 @@ const adapters = [
   }
   .kp-left-foot nav {
     display: flex;
-    gap: 0.75rem;
+    flex-wrap: wrap;
+    gap: 0.4rem 0.75rem;
   }
   .kp-left-foot a:hover {
     color: var(--kp-fg);
@@ -1158,6 +1159,15 @@ const adapters = [
       animation: none;
     }
   }
+
+  .kp-sr {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
 </style>
 
 <script>
@@ -1200,14 +1210,21 @@ const adapters = [
     });
   }
 
+  const status = document.querySelector<HTMLElement>("[data-copy-status]");
+  const announce = (message: string) => {
+    if (status) status.textContent = message;
+  };
+
   for (const button of document.querySelectorAll<HTMLButtonElement>("[data-copy]")) {
     button.addEventListener("click", async () => {
       try {
         await navigator.clipboard.writeText(button.dataset.copy ?? "");
         button.dataset.copied = "";
+        announce("Copied to clipboard");
         setTimeout(() => delete button.dataset.copied, 1600);
       } catch {
         button.title = "Copy failed";
+        announce("Copy failed");
       }
     });
   }

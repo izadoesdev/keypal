@@ -25,7 +25,7 @@ Methods that return `this` can be chained.
 
 | Method | Returns | Does |
 | --- | --- | --- |
-| `add(type, id, scopes: string[])` | `this` | Grants scopes on `type:id`, merged with any already there, without duplicates. |
+| `add(type, id, scopes: string[])` | `this` | Grants scopes on `type:id`. Scopes already on that resource are merged without duplicates; the first call stores the array as given. |
 | `addOne(type, id, scope: string)` | `this` | Same as `add` with one scope. |
 | `addMany(type, ids: string[], scopes: string[])` | `this` | `add` for each id. |
 | `remove(type, id)` | `this` | Removes the resource. |
@@ -55,5 +55,5 @@ await keys.rotate('key_123', { resources })
 ```
 
 :::note
-The manager has no method that edits a key's stored fields in place. To change resources or scopes, rotate the key with the new values, or create a new key.
+The manager has no method that edits a key's resources or scopes in place (only `revoke`, `enable`, `disable` and usage tracking change a stored key). To change resources or scopes, rotate the key with the new values, or create a new key.
 :::

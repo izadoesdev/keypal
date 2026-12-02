@@ -1,0 +1,245 @@
+---
+// Site-wide footer: brand and star count, four link columns, and a license
+// line, over a large outlined wordmark. Used by the docs (as the Footer layout
+// slot) and by the landing and 404 pages.
+import { NPM, REPO } from "./brand";
+import { formatStars, getRepoStats } from "./github";
+import PixelKey from "./PixelKey.astro";
+
+const stats = await getRepoStats();
+const year = new Date().getFullYear();
+
+const columns = [
+	{
+		title: "Docs",
+		links: [
+			{ label: "Introduction", href: "/docs" },
+			{ label: "Quick start", href: "/docs/getting-started/quick-start" },
+			{ label: "Configuration", href: "/docs/getting-started/configuration" },
+			{ label: "API reference", href: "/docs/api-reference/create-keys" },
+		],
+	},
+	{
+		title: "Storage",
+		links: [
+			{ label: "Redis", href: "/docs/storage/redis" },
+			{ label: "Drizzle", href: "/docs/storage/drizzle" },
+			{ label: "Kysely", href: "/docs/storage/kysely" },
+			{ label: "Prisma", href: "/docs/storage/prisma" },
+			{ label: "Your own table", href: "/docs/storage/custom-storage" },
+		],
+	},
+	{
+		title: "Community",
+		links: [
+			{ label: "GitHub", href: REPO },
+			{ label: "Issues", href: `${REPO}/issues` },
+			{ label: "Contributing", href: "/docs/community/contributing" },
+			{ label: "Changelog", href: "/changelog" },
+			{ label: "Sponsor", href: "https://ko-fi.com/izadoesdev" },
+		],
+	},
+	{
+		title: "Resources",
+		links: [
+			{ label: "npm", href: NPM },
+			{ label: "AI resources", href: "/docs/community/ai" },
+			{ label: "llms.txt", href: "/llms.txt" },
+			{ label: "llms-full.txt", href: "/llms-full.txt" },
+			{ label: "Sitemap", href: "/sitemap.xml" },
+		],
+	},
+];
+
+const external = (href: string) => href.startsWith("http");
+---
+
+<footer class="kp-foot">
+	<div class="kp-foot-inner">
+		<div class="kp-foot-brand">
+			<a class="kp-foot-logo" href="/">
+				<PixelKey class="kp-foot-mark" />
+				<span>KEYPAL.</span>
+			</a>
+			<p>API key authentication for TypeScript. Open source and MIT licensed.</p>
+			<a class="kp-foot-star" href={REPO} rel="noopener noreferrer" target="_blank">
+				<span aria-hidden="true">★</span>
+				Star on GitHub
+				{stats && <span class="kp-foot-count">{formatStars(stats.stars)}</span>}
+			</a>
+		</div>
+		{
+			columns.map((col) => (
+				<nav aria-label={col.title} class="kp-foot-col">
+					<p class="kp-foot-title">{col.title}</p>
+					<ul>
+						{col.links.map((l) => (
+							<li>
+								<a href={l.href} {...(external(l.href) ? { rel: "noopener noreferrer", target: "_blank" } : {})}>
+									{l.label}
+									{external(l.href) && <span aria-hidden="true" class="kp-foot-ext">↗</span>}
+								</a>
+							</li>
+						))}
+					</ul>
+				</nav>
+			))
+		}
+	</div>
+	<div class="kp-foot-bottom">
+		<span>© {year} keypal contributors · MIT license</span>
+		<a href={`${REPO}/tree/main/apps/docs`} rel="noopener noreferrer" target="_blank">Edit this site ↗</a>
+	</div>
+	<p aria-hidden="true" class="kp-foot-word">KEYPAL</p>
+</footer>
+
+<style>
+	.kp-foot {
+		position: relative;
+		overflow: hidden;
+		border-top: 1px solid var(--blume-border);
+		background: var(--blume-background);
+		color: var(--blume-foreground);
+	}
+	.kp-foot-inner {
+		display: grid;
+		gap: 2.5rem;
+		max-width: 80rem;
+		margin-inline: auto;
+		padding: 3.5rem 1.25rem 2rem;
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+	}
+	@media (min-width: 900px) {
+		.kp-foot-inner {
+			grid-template-columns: minmax(0, 1.6fr) repeat(4, minmax(0, 1fr));
+			padding-inline: 2.5rem;
+		}
+	}
+	.kp-foot-brand {
+		grid-column: 1 / -1;
+	}
+	@media (min-width: 900px) {
+		.kp-foot-brand {
+			grid-column: auto;
+		}
+	}
+	.kp-foot-logo {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.6rem;
+		font-weight: 500;
+		letter-spacing: 0.02em;
+	}
+	.kp-foot-logo :global(.kp-foot-mark) {
+		width: 2.1rem;
+		height: auto;
+	}
+	.kp-foot-brand p {
+		margin-top: 1rem;
+		max-width: 20rem;
+		font-size: 0.9rem;
+		line-height: 1.6;
+		color: var(--blume-muted-foreground);
+	}
+	.kp-foot-star {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.55rem;
+		margin-top: 1.25rem;
+		height: 2.25rem;
+		padding-inline: 0.9rem;
+		border: 1px solid var(--blume-border);
+		font-size: 0.85rem;
+		transition: background-color 150ms, border-color 150ms;
+	}
+	.kp-foot-star:hover {
+		background: var(--blume-muted);
+		border-color: var(--blume-muted-foreground);
+	}
+	.kp-foot-star:hover > span:first-child {
+		animation: kp-spin 700ms cubic-bezier(0.2, 0.7, 0.2, 1);
+	}
+	@media (prefers-reduced-motion: reduce) {
+		.kp-foot-star:hover > span:first-child {
+			animation: none;
+		}
+		.kp-foot-col a {
+			transition: none;
+		}
+	}
+	@keyframes kp-spin {
+		to {
+			transform: rotate(144deg) scale(1.15);
+		}
+	}
+	.kp-foot-count {
+		padding-left: 0.55rem;
+		border-left: 1px solid var(--blume-border);
+		font-family: var(--blume-font-mono);
+		font-size: 0.8rem;
+	}
+	.kp-foot-title {
+		font-family: var(--blume-font-mono);
+		font-size: 0.7rem;
+		letter-spacing: 0.14em;
+		text-transform: uppercase;
+		color: var(--blume-muted-foreground);
+	}
+	.kp-foot-col ul {
+		display: grid;
+		gap: 0.6rem;
+		margin-top: 1rem;
+	}
+	.kp-foot-col a {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.3rem;
+		font-size: 0.9rem;
+		color: var(--blume-foreground);
+		opacity: 0.8;
+		transition: opacity 150ms, transform 150ms;
+	}
+	.kp-foot-col a:hover {
+		opacity: 1;
+		transform: translateX(2px);
+	}
+	.kp-foot-ext {
+		font-size: 0.7rem;
+		color: var(--blume-muted-foreground);
+	}
+	.kp-foot-bottom {
+		display: flex;
+		flex-wrap: wrap;
+		justify-content: space-between;
+		gap: 0.75rem;
+		max-width: 80rem;
+		margin-inline: auto;
+		padding: 1.25rem;
+		border-top: 1px dashed var(--blume-border);
+		font-family: var(--blume-font-mono);
+		font-size: 0.72rem;
+		letter-spacing: 0.06em;
+		color: var(--blume-muted-foreground);
+	}
+	@media (min-width: 900px) {
+		.kp-foot-bottom {
+			padding-inline: 2.5rem;
+		}
+	}
+	.kp-foot-bottom a:hover {
+		color: var(--blume-foreground);
+	}
+	.kp-foot-word {
+		margin: 0;
+		padding: 0 1rem;
+		font-size: clamp(5rem, 22vw, 19rem);
+		font-weight: 600;
+		line-height: 0.78;
+		letter-spacing: -0.05em;
+		text-align: center;
+		color: transparent;
+		-webkit-text-stroke: 1px var(--blume-border);
+		user-select: none;
+		transform: translateY(12%);
+	}
+</style>

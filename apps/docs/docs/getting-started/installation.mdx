@@ -1,0 +1,40 @@
+---
+title: Installation
+description: "Install keypal, then add the database client for the storage adapter you use: ioredis, drizzle-orm, kysely or @prisma/client. The core needs none."
+---
+
+## Install keypal
+
+```package-install
+npm install keypal
+```
+
+keypal hashes with `node:crypto`, so it runs on Node.js, Bun, and other runtimes that provide that module. Its only runtime dependency is `nanoid`.
+
+## Add your storage client
+
+The core package has no storage dependencies. Each adapter has its own import path, and the database client it uses is an optional peer dependency: install the one you use and skip the rest.
+
+| Storage | Import | Also install |
+| --- | --- | --- |
+| Memory | `keypal` (the default) or `keypal/memory` | nothing |
+| Redis | `storage: 'redis'`, or `RedisStore` from `keypal/redis` | `ioredis` (5 or 6) |
+| Drizzle | `DrizzleStore` from `keypal/drizzle`, schema from `keypal/drizzle/schema` | `drizzle-orm` |
+| Kysely | `KyselyStore` from `keypal/kysely` | `kysely` |
+| Prisma | `PrismaStore` from `keypal/prisma` | `@prisma/client` |
+
+For example, to keep keys in Redis:
+
+```package-install
+npm install keypal ioredis
+```
+
+The SQL adapters also need the driver for your database, such as `pg` for PostgreSQL. Each [storage page](/storage/overview) lists what to install and the table to create.
+
+:::note
+Memory storage is the default and keeps keys only for the life of the process. Use it for tests and local development, and pick a persistent store before you issue real keys.
+:::
+
+## Next
+
+Follow the [quick start](/getting-started/quick-start) to create a key and verify a request.

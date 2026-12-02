@@ -176,3 +176,31 @@ describe("extractKeyFromHeaders", () => {
 		});
 	});
 });
+
+describe("extractKeyFromHeaders with a prefix", () => {
+	it("skips an unrelated Authorization header for a prefixed x-api-key", () => {
+		const headers = new Headers({
+			authorization: "Basic dXNlcjpwYXNz",
+			"x-api-key": "sk_live123",
+		});
+		expect(extractKeyFromHeaders(headers, { prefix: "sk_" })).toBe(
+			"sk_live123"
+		);
+	});
+
+	it("falls back to the first value when nothing has the prefix", () => {
+		const headers = { authorization: "Bearer other_token" };
+		expect(extractKeyFromHeaders(headers, { prefix: "sk_" })).toBe(
+			"other_token"
+		);
+	});
+});
+
+describe("extractKeyFromHeaders with a prefix that looks like a scheme", () => {
+	it("keeps a raw key whose prefix is 'bearer '", () => {
+		const headers = new Headers({ authorization: "bearer abc123" });
+		expect(extractKeyFromHeaders(headers, { prefix: "bearer " })).toBe(
+			"bearer abc123"
+		);
+	});
+});

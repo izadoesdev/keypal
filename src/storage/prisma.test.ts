@@ -4,6 +4,7 @@ import { createKeys } from "../manager";
 import type { ApiKeyRecord } from "../types/api-key-types";
 import { ApiKeyErrorCode } from "../types/error-types";
 import { PrismaStore } from "./prisma";
+import { EXPECTED_UPDATE_RESULTS, runUpdateChecks } from "./store-contract";
 
 const REGEX_UPDATED_NAME = /Updated \d/;
 const MANY_SCOPES_COUNT = 25;
@@ -66,6 +67,46 @@ describe("PrismaStore", () => {
 		await prisma.$disconnect();
 	});
 
+	describe("update contract", () => {
+		it("updates like every store", async () => {
+			expect(await runUpdateChecks(store)).toEqual(EXPECTED_UPDATE_RESULTS);
+		});
+
+		it("does not undo a revoke with a write based on a stale read", async () => {
+			const { record } = await keys.create({ ownerId: "stale_read_owner" });
+			const staleRow = await prisma.apiKey.findUnique({
+				where: { id: record.id },
+			});
+			await store.update(record.id, { revokedAt: new Date().toISOString() });
+
+			// The first read returns the row as it was before the revoke landed.
+			let served = false;
+			const staleClient = {
+				apiKey: new Proxy(prisma.apiKey, {
+					get(target, property, receiver) {
+						if (property === "findUnique" && !served) {
+							served = true;
+							return () => Promise.resolve(staleRow);
+						}
+						return Reflect.get(target, property, receiver);
+					},
+				}),
+			};
+			const staleStore = new PrismaStore({
+				prisma: staleClient,
+				model: "apiKey",
+			});
+			await staleStore.update(record.id, {
+				lastUsedAt: new Date().toISOString(),
+			});
+
+			const stored = await store.findById(record.id);
+			expect(served).toBe(true);
+			expect(stored?.revokedAt).toBeTruthy();
+			expect(stored?.lastUsedAt).toBeTruthy();
+		});
+	});
+
 	describe("save", () => {
 		it("should save a record with metadata", async () => {
 			const { key, record } = await keys.create({
@@ -112,7 +153,8 @@ describe("PrismaStore", () => {
 			expect(result?.resources).toEqual(metadata.resources);
 			expect(result?.enabled).toBe(metadata.enabled);
 			expect(result?.expiresAt).toBe(metadata.expiresAt);
-			expect(result?.createdAt).toBe(metadata.createdAt);
+			// keypal sets createdAt itself when a key is created.
+			expect(result?.createdAt).toBe(record.createdAt);
 		});
 
 		it("should prevent duplicate IDs", async () => {
@@ -255,12 +297,8 @@ describe("PrismaStore", () => {
 
 			const results = await store.findByOwner(ownerId);
 			expect(results).toHaveLength(2);
-			expect(results.some((r) => r.scopes?.includes("read"))).toBe(
-				true
-			);
-			expect(results.some((r) => r.scopes?.includes("write"))).toBe(
-				true
-			);
+			expect(results.some((r) => r.scopes?.includes("read"))).toBe(true);
+			expect(results.some((r) => r.scopes?.includes("write"))).toBe(true);
 		});
 
 		it("should return empty array for non-existent owner", async () => {
@@ -861,9 +899,7 @@ describe("PrismaStore", () => {
 			const found = await store.findById(record.id);
 
 			expect(found?.name).toBe("Complete Key");
-			expect(found?.description).toBe(
-				"A complete key with all fields"
-			);
+			expect(found?.description).toBe("A complete key with all fields");
 			expect(found?.scopes).toEqual(["read", "write", "admin"]);
 			expect(found?.resources).toEqual({
 				"project:123": ["read", "write"],
@@ -996,7 +1032,8 @@ describe("PrismaStore", () => {
 			});
 
 			const found = await store.findById(record.id);
-			expect(found?.createdAt).toBe(now);
+			// keypal sets createdAt itself when a key is created.
+			expect(found?.createdAt).toBe(record.createdAt);
 			expect(found?.expiresAt).toBe(future);
 		});
 

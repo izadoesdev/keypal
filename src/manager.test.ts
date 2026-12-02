@@ -2,9 +2,12 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { MemoryCache } from "./core/cache";
 import { createKeys } from "./manager";
 import { MemoryStore } from "./storage/memory";
+import { ApiKeyErrorCode } from "./types/error-types";
 
 const ISO_DATE_REGEX = /^\d{4}-\d{2}-\d{2}T/;
 const SK_TEST_PREFIX_REGEX = /^sk_test_/;
+const SHA256_HEX_LENGTH = 64;
+const SHA512_HEX_LENGTH = 128;
 
 describe("ApiKeyManager", () => {
 	let keys: ReturnType<typeof createKeys>;
@@ -39,7 +42,7 @@ describe("ApiKeyManager", () => {
 			const hash = keys.hashKey(key);
 
 			expect(hash).toBeDefined();
-			expect(hash.length).toBe(64);
+			expect(hash.length).toBe(SHA256_HEX_LENGTH);
 		});
 
 		it("should use sha512 when configured", () => {
@@ -48,7 +51,7 @@ describe("ApiKeyManager", () => {
 			const key = "test-key-123";
 			const hash = manager512.hashKey(key);
 
-			expect(hash.length).toBe(128);
+			expect(hash.length).toBe(SHA512_HEX_LENGTH);
 		});
 	});
 
@@ -330,9 +333,9 @@ describe("ApiKeyManager - Config-based Header Extraction", () => {
 		expect(keys4.hasKey(new Headers({ "x-api-key": "sk_test_123" }))).toBe(
 			true
 		);
-		expect(
-			keys4.extractKey(new Headers({ "x-api-key": "sk_test_123" }))
-		).toBe("sk_test_123");
+		expect(keys4.extractKey(new Headers({ "x-api-key": "sk_test_123" }))).toBe(
+			"sk_test_123"
+		);
 	});
 });
 
@@ -805,9 +808,7 @@ describe("ApiKeyManager - Additional Operations", () => {
 
 		it("should handle cache del errors gracefully during operations", async () => {
 			const errorCache = new MemoryCache();
-			errorCache.del = vi
-				.fn()
-				.mockRejectedValue(new Error("Cache del failed"));
+			errorCache.del = vi.fn().mockRejectedValue(new Error("Cache del failed"));
 
 			const keysWithErrorCache = createKeys({
 				prefix: "sk_",
@@ -1343,5 +1344,535 @@ describe("ApiKeyManager - Audit Logging", () => {
 			const logs = await keysNoContext.getLogs({ keyId: record.id });
 			expect(logs[0]?.data).toBeDefined();
 		});
+	});
+});
+
+describe("ApiKeyManager - verify re-checks the stored record", () => {
+	async function cachedKey() {
+		const storage = new MemoryStore();
+		const keys = createKeys({ prefix: "sk_", cache: true, storage });
+		const { key, record } = await keys.create({ ownerId: "user_1" });
+		// Warm the cache so the next verify goes through the cached path.
+		await keys.verify(key);
+		const findById = vi.spyOn(storage, "findById");
+		return { keys, storage, key, record, findById };
+	}
+
+	// Changes written straight to storage stand in for another server or an
+	// admin tool, which cannot clear this process's cache.
+	it("rejects a cached key disabled elsewhere", async () => {
+		const { keys, storage, key, record, findById } = await cachedKey();
+		await storage.update(record.id, { enabled: false });
+		const result = await keys.verify(key);
+		expect(result.valid).toBe(false);
+		expect(result.errorCode).toBe(ApiKeyErrorCode.DISABLED);
+		expect(findById).toHaveBeenCalledWith(record.id);
+	});
+
+	it("rejects a cached key revoked elsewhere", async () => {
+		const { keys, storage, key, record } = await cachedKey();
+		await storage.update(record.id, { revokedAt: new Date().toISOString() });
+		expect((await keys.verify(key)).errorCode).toBe(ApiKeyErrorCode.REVOKED);
+	});
+
+	it("rejects a cached key whose stored hash changed", async () => {
+		const { keys, storage, key, record } = await cachedKey();
+		await storage.delete(record.id);
+		await storage.save({ ...record, keyHash: "replaced" });
+		expect((await keys.verify(key)).errorCode).toBe(
+			ApiKeyErrorCode.INVALID_KEY
+		);
+	});
+
+	it("reports revoked before expired", async () => {
+		const storage = new MemoryStore();
+		const keys = createKeys({ prefix: "sk_", storage });
+		const { key, record } = await keys.create({
+			ownerId: "user_1",
+			expiresAt: "2020-01-01T00:00:00.000Z",
+		});
+		await storage.update(record.id, { revokedAt: new Date().toISOString() });
+		expect((await keys.verify(key)).errorCode).toBe(ApiKeyErrorCode.REVOKED);
+	});
+
+	it("accepts a lowercase bearer string", async () => {
+		const keys = createKeys({ prefix: "sk_" });
+		const { key } = await keys.create({ ownerId: "user_1" });
+		expect((await keys.verify(`bearer  ${key}`)).valid).toBe(true);
+	});
+
+	it("finds the key in x-api-key behind a Basic Authorization header", async () => {
+		const keys = createKeys({ prefix: "sk_" });
+		const { key } = await keys.create({ ownerId: "user_1" });
+		const headers = new Headers({
+			authorization: "Basic dXNlcjpwYXNz",
+			"x-api-key": key,
+		});
+		expect((await keys.verify(headers)).valid).toBe(true);
+	});
+});
+
+describe("ApiKeyManager - enable and disable", () => {
+	it("disables a stored key whose enabled flag was never set", async () => {
+		const storage = new MemoryStore();
+		const keys = createKeys({ prefix: "sk_", storage });
+		const { key, record } = await keys.create({ ownerId: "user_1" });
+		await storage.delete(record.id);
+		await storage.save({ ...record, enabled: undefined });
+
+		await keys.disable(record.id);
+
+		expect((await keys.verify(key)).errorCode).toBe(ApiKeyErrorCode.DISABLED);
+		await expect(keys.disable(record.id)).rejects.toMatchObject({
+			code: ApiKeyErrorCode.ALREADY_DISABLED,
+		});
+	});
+});
+
+describe("ApiKeyManager - usage tracking", () => {
+	const USAGE_INTERVAL_SECONDS = 60;
+	const MS_PER_SECOND = 1000;
+	const USAGE_INTERVAL_MS = USAGE_INTERVAL_SECONDS * MS_PER_SECOND;
+
+	async function trackedKeys(usageTrackingInterval?: number) {
+		const storage = new MemoryStore();
+		const keys = createKeys({ prefix: "sk_", storage, usageTrackingInterval });
+		const { key, record } = await keys.create({ ownerId: "user_1" });
+		const update = vi.spyOn(storage, "update");
+		return { keys, key, record, update };
+	}
+
+	const lastUsedWrites = (calls: Parameters<MemoryStore["update"]>[]) =>
+		calls.filter(([, fields]) => "lastUsedAt" in fields).length;
+
+	it("writes lastUsedAt once per key per interval", async () => {
+		const { keys, key, update } = await trackedKeys();
+		await keys.verify(key);
+		await keys.verify(key);
+		await keys.verify(key);
+		expect(lastUsedWrites(update.mock.calls)).toBe(1);
+	});
+
+	it("writes again once the interval has passed", async () => {
+		const { keys, key, update } = await trackedKeys(USAGE_INTERVAL_SECONDS);
+		const now = Date.now();
+		const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+		await keys.verify(key);
+		clock.mockReturnValue(now + USAGE_INTERVAL_MS + 1);
+		await keys.verify(key);
+		clock.mockRestore();
+		expect(lastUsedWrites(update.mock.calls)).toBe(2);
+	});
+
+	it("never writes a key twice within the interval, even when full", async () => {
+		const TRACKED_LIMIT = 10_000;
+		const storage = new MemoryStore();
+		const keys = createKeys({ prefix: "sk_", storage });
+		const created = await Promise.all(
+			Array.from({ length: TRACKED_LIMIT + 1 }, () =>
+				keys.create({ ownerId: "user_1" })
+			)
+		);
+		const update = vi.spyOn(storage, "update");
+		for (const { key } of created) {
+			await keys.verify(key);
+		}
+		const first = created[0];
+		if (first) {
+			await keys.verify(first.key);
+		}
+
+		// Every slot is live: the extra key waits, and the first key isn't rewritten.
+		expect(lastUsedWrites(update.mock.calls)).toBe(TRACKED_LIMIT);
+	});
+
+	it("gives a slot freed by an expired retry to a new key when full", async () => {
+		const TRACKED_LIMIT = 10_000;
+		const RETRY_DELAY_MS = 5000;
+		const storage = new MemoryStore();
+		const keys = createKeys({ prefix: "sk_", storage });
+		const created = await Promise.all(
+			Array.from({ length: TRACKED_LIMIT + 1 }, () =>
+				keys.create({ ownerId: "user_1" })
+			)
+		);
+		const failingId = created[TRACKED_LIMIT / 2]?.record.id;
+		const save = storage.update.bind(storage);
+		const update = vi
+			.spyOn(storage, "update")
+			.mockImplementation((id, fields) =>
+				id === failingId
+					? Promise.reject(new Error("storage down"))
+					: save(id, fields)
+			);
+		const now = Date.now();
+		const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+		for (const { key } of created.slice(0, TRACKED_LIMIT)) {
+			await keys.verify(key);
+		}
+		await vi.waitFor(() =>
+			expect(lastUsedWrites(update.mock.calls)).toBe(TRACKED_LIMIT)
+		);
+
+		clock.mockReturnValue(now + RETRY_DELAY_MS + 1);
+		const newest = created[TRACKED_LIMIT];
+		if (newest) {
+			await keys.verify(newest.key);
+		}
+		clock.mockRestore();
+		expect(lastUsedWrites(update.mock.calls)).toBe(TRACKED_LIMIT + 1);
+	});
+
+	it("writes on every verify when the interval is 0", async () => {
+		const { keys, key, update } = await trackedKeys(0);
+		await keys.verify(key);
+		await keys.verify(key);
+		expect(lastUsedWrites(update.mock.calls)).toBe(2);
+	});
+});
+
+describe("ApiKeyManager - implied scopes", () => {
+	it("applies the configured implications to record checks", async () => {
+		const keys = createKeys({
+			prefix: "sk_",
+			impliedScopes: { "manage:websites": ["delete:visitor_data"] },
+		});
+		const { record } = await keys.create({
+			ownerId: "user_1",
+			resources: { "website:site_1": ["manage:websites"] },
+		});
+
+		expect(
+			keys.checkResourceScope(
+				record,
+				"website",
+				"site_1",
+				"delete:visitor_data"
+			)
+		).toBe(true);
+		expect(keys.hasScope(record, "delete:visitor_data")).toBe(false);
+	});
+});
+
+describe("ApiKeyManager - key length guard", () => {
+	const OVERSIZED_LENGTH = 10_000;
+
+	it("rejects oversized keys without touching storage", async () => {
+		const storage = new MemoryStore();
+		const findByHash = vi.spyOn(storage, "findByHash");
+		const keys = createKeys({ prefix: "sk_", storage });
+
+		const result = await keys.verify(`sk_${"a".repeat(OVERSIZED_LENGTH)}`);
+
+		expect(result.errorCode).toBe(ApiKeyErrorCode.INVALID_FORMAT);
+		expect(findByHash).not.toHaveBeenCalled();
+	});
+
+	it("still accepts keys configured longer than the default limit", async () => {
+		const keys = createKeys({ prefix: "sk_", length: 600 });
+		const { key } = await keys.create({ ownerId: "user_1" });
+		expect((await keys.verify(key)).valid).toBe(true);
+	});
+});
+
+describe("ApiKeyManager - review follow-ups", () => {
+	it("verifies a raw key whose configured prefix looks like a Bearer scheme", async () => {
+		const keys = createKeys({ prefix: "bearer " });
+		const { key } = await keys.create({ ownerId: "user_1" });
+		expect((await keys.verify(key)).valid).toBe(true);
+		expect((await keys.verify(`Bearer ${key}`)).valid).toBe(true);
+	});
+
+	it("finds a key re-saved under a new id despite a cached old id", async () => {
+		const storage = new MemoryStore();
+		const keys = createKeys({ prefix: "sk_", cache: true, storage });
+		const { key, record } = await keys.create({ ownerId: "user_1" });
+		await keys.verify(key);
+		await storage.delete(record.id);
+		await storage.save({ ...record, id: "moved" });
+
+		const result = await keys.verify(key);
+		expect(result.valid).toBe(true);
+		expect(result.record?.id).toBe("moved");
+	});
+
+	it("returns the storage result when clearing the cache fails", async () => {
+		const cache = new MemoryCache();
+		cache.del = vi.fn().mockRejectedValue(new Error("cache down"));
+		const storage = new MemoryStore();
+		const keys = createKeys({ prefix: "sk_", cache, storage });
+		const { key, record } = await keys.create({ ownerId: "user_1" });
+		await storage.update(record.id, { enabled: false });
+
+		expect((await keys.verify(key)).errorCode).toBe(ApiKeyErrorCode.DISABLED);
+		expect((await keys.verify(key, { skipCache: true })).errorCode).toBe(
+			ApiKeyErrorCode.DISABLED
+		);
+	});
+
+	it("retries a failed lastUsedAt write after a short delay", async () => {
+		const RETRY_DELAY_MS = 5000;
+		const storage = new MemoryStore();
+		const keys = createKeys({ prefix: "sk_", storage });
+		const { key } = await keys.create({ ownerId: "user_1" });
+		const update = vi
+			.spyOn(storage, "update")
+			.mockRejectedValueOnce(new Error("storage down"));
+		const now = Date.now();
+		const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+
+		await keys.verify(key);
+		await vi.waitFor(() => expect(update).toHaveBeenCalledTimes(1));
+		await keys.verify(key);
+		expect(update).toHaveBeenCalledTimes(1);
+
+		clock.mockReturnValue(now + RETRY_DELAY_MS + 1);
+		await keys.verify(key);
+		clock.mockRestore();
+		expect(update).toHaveBeenCalledTimes(2);
+	});
+
+	it("keeps a newer write's deadline when an older overlapping write fails", async () => {
+		const INTERVAL_SECONDS = 60;
+		const MS_PER_SECOND = 1000;
+		const storage = new MemoryStore();
+		const keys = createKeys({ prefix: "sk_", storage });
+		const { key } = await keys.create({ ownerId: "user_1" });
+		let failFirstWrite: ((error: Error) => void) | undefined;
+		const update = vi
+			.spyOn(storage, "update")
+			.mockImplementationOnce(
+				() =>
+					new Promise((_, reject) => {
+						failFirstWrite = reject;
+					})
+			)
+			.mockResolvedValue(undefined);
+		const now = Date.now();
+		const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+
+		await keys.verify(key); // first write, still pending
+		const later = now + INTERVAL_SECONDS * MS_PER_SECOND + 1;
+		clock.mockReturnValue(later);
+		await keys.verify(key); // interval passed: second write starts
+		failFirstWrite?.(new Error("storage down"));
+		await vi.waitFor(() => expect(update).toHaveBeenCalledTimes(2));
+		await Promise.resolve();
+
+		await keys.verify(key); // the second write's deadline still holds
+		clock.mockRestore();
+		expect(update).toHaveBeenCalledTimes(2);
+	});
+
+	it("refuses a cache-only Redis client for Redis storage", () => {
+		const cacheOnly = {
+			get: () => Promise.resolve(null),
+			setex: () => Promise.resolve("OK"),
+			del: () => Promise.resolve(0),
+		};
+		expect(() => createKeys({ storage: "redis", redis: cacheOnly })).toThrow(
+			"needs an ioredis client"
+		);
+	});
+});
+
+describe("ApiKeyManager - bug hunt fixes", () => {
+	it("rejects key settings that would hang or repeat keys", () => {
+		expect(() => createKeys({ length: -5 })).toThrow("positive integer");
+		expect(() => createKeys({ length: 0 })).toThrow("positive integer");
+		expect(() => createKeys({ length: 1.5 })).toThrow("positive integer");
+		expect(() => createKeys({ alphabet: "" })).toThrow("2 distinct");
+		expect(() => createKeys({ alphabet: "aaaa" })).toThrow("2 distinct");
+	});
+
+	it("revokeAll skips keys that are already revoked", async () => {
+		const keys = createKeys({ prefix: "sk_" });
+		const first = await keys.create({ ownerId: "owner_1" });
+		const second = await keys.create({ ownerId: "owner_1" });
+		await keys.revoke(first.record.id);
+
+		await keys.revokeAll("owner_1");
+		expect((await keys.verify(second.key)).errorCode).toBe(
+			ApiKeyErrorCode.REVOKED
+		);
+	});
+
+	it("rotating a disabled key gives a disabled key", async () => {
+		const keys = createKeys({ prefix: "sk_" });
+		const { record } = await keys.create({ ownerId: "owner_1" });
+		await keys.disable(record.id);
+
+		const rotated = await keys.rotate(record.id);
+		expect((await keys.verify(rotated.key)).errorCode).toBe(
+			ApiKeyErrorCode.DISABLED
+		);
+	});
+
+	it("rotate with expiresAt: null clears the old expiry", async () => {
+		const keys = createKeys({ prefix: "sk_" });
+		const { record } = await keys.create({
+			ownerId: "owner_1",
+			expiresAt: "2999-01-01T00:00:00.000Z",
+		});
+		const rotated = await keys.rotate(record.id, { expiresAt: null });
+		expect(rotated.record.expiresAt).toBeNull();
+	});
+});
+
+describe("ApiKeyManager - verifying against an app's own table", () => {
+	// Shaped like a typical app row: Date columns, app-specific fields, no
+	// keypal metadata column.
+	type AppKeyRow = {
+		id: string;
+		keyHash: string;
+		organizationId: string | null;
+		scopes: string[];
+		enabled: boolean;
+		expiresAt: Date | null;
+		revokedAt: Date | null;
+	};
+
+	function appTable(withUpdate = true) {
+		const rows = new Map<string, AppKeyRow>();
+		const lastUsed = new Map<string, string>();
+		const lookup = {
+			findByHash: (hash: string) =>
+				Promise.resolve(
+					[...rows.values()].find((row) => row.keyHash === hash) ?? null
+				),
+			...(withUpdate && {
+				update: (id: string, fields: { lastUsedAt: string }) => {
+					lastUsed.set(id, fields.lastUsedAt);
+					return Promise.resolve();
+				},
+			}),
+		};
+		const keys = createKeys({ prefix: "app_", storage: lookup });
+		const issue = (overrides: Partial<AppKeyRow> = {}) => {
+			const secret = keys.generateKey();
+			const row: AppKeyRow = {
+				id: `key_${rows.size}`,
+				keyHash: keys.hashKey(secret),
+				organizationId: "org_1",
+				scopes: ["read:data"],
+				enabled: true,
+				expiresAt: null,
+				revokedAt: null,
+				...overrides,
+			};
+			rows.set(row.id, row);
+			return { secret, row };
+		};
+		return { keys, issue, lastUsed };
+	}
+
+	it("verifies and returns the app's own row type", async () => {
+		const { keys, issue } = appTable();
+		const { secret } = issue();
+
+		const result = await keys.verify(new Headers({ "x-api-key": secret }));
+		const organizationId: string | null | undefined =
+			result.record?.organizationId;
+		expect(result.valid).toBe(true);
+		expect(organizationId).toBe("org_1");
+		expect(result.record && keys.hasScope(result.record, "read:data")).toBe(
+			true
+		);
+	});
+
+	it("applies keypal's status rules to Date columns", async () => {
+		const { keys, issue } = appTable();
+		const past = new Date("2020-01-01T00:00:00.000Z");
+		const revoked = issue({ revokedAt: past, expiresAt: past });
+		const expired = issue({ expiresAt: past });
+		const disabled = issue({ enabled: false });
+
+		expect((await keys.verify(revoked.secret)).errorCode).toBe(
+			ApiKeyErrorCode.REVOKED
+		);
+		expect((await keys.verify(expired.secret)).errorCode).toBe(
+			ApiKeyErrorCode.EXPIRED
+		);
+		expect((await keys.verify(disabled.secret)).errorCode).toBe(
+			ApiKeyErrorCode.DISABLED
+		);
+		expect((await keys.verify("app_unknown")).errorCode).toBe(
+			ApiKeyErrorCode.INVALID_KEY
+		);
+	});
+
+	it("tracks usage only when the lookup can update", async () => {
+		const withUpdate = appTable(true);
+		const used = withUpdate.issue();
+		await withUpdate.keys.verify(used.secret);
+		expect(withUpdate.lastUsed.has(used.row.id)).toBe(true);
+
+		const readOnly = appTable(false);
+		const { secret } = readOnly.issue();
+		expect((await readOnly.keys.verify(secret)).valid).toBe(true);
+	});
+
+	it("leaves managing keys to the app", async () => {
+		const { keys } = appTable();
+		await expect(keys.create({ ownerId: "org_1" })).rejects.toMatchObject({
+			code: ApiKeyErrorCode.STORAGE_NOT_SUPPORTED,
+		});
+	});
+
+	it("treats a lookup with some Storage-like methods as a lookup", async () => {
+		const lookup = {
+			findByHash: () => Promise.resolve(null),
+			// Unrelated to keypal; must not make this look like full storage.
+			save: () => Promise.resolve(),
+		};
+		const keys = createKeys({ storage: lookup });
+		await expect(keys.create({ ownerId: "org_1" })).rejects.toMatchObject({
+			code: ApiKeyErrorCode.STORAGE_NOT_SUPPORTED,
+		});
+	});
+
+	it("only types records as the app's rows when given a lookup", () => {
+		type AppRow = {
+			id: string;
+			keyHash: string;
+			enabled: boolean;
+			expiresAt: Date | null;
+			revokedAt: Date | null;
+			tenantId: string;
+		};
+		// Memory storage returns ApiKeyRecords, so promising AppRow is a type error.
+		// @ts-expect-error a custom row type needs a KeyLookup
+		const keys = createKeys<AppRow>({ storage: "memory" });
+		expect(keys).toBeDefined();
+	});
+
+	it("types an inline lookup's callbacks without annotations", async () => {
+		// The parameters below are unannotated on purpose: tsc reports implicit
+		// any here if createKeys stops typing them from KeyLookup.
+		const writes: string[] = [];
+		const storedHash = createKeys({ prefix: "app_" }).hashKey("app_inline");
+		const keys = createKeys({
+			prefix: "app_",
+			storage: {
+				findByHash: (keyHash) =>
+					Promise.resolve(
+						keyHash === storedHash
+							? {
+									id: "key_inline",
+									keyHash,
+									enabled: true,
+									expiresAt: null,
+									revokedAt: null,
+								}
+							: null
+					),
+				update: (id, { lastUsedAt }) => {
+					writes.push(`${id}@${lastUsedAt}`);
+					return Promise.resolve();
+				},
+			},
+		});
+		expect((await keys.verify("app_inline")).valid).toBe(true);
+		await vi.waitFor(() => expect(writes).toHaveLength(1));
 	});
 });

@@ -1,10 +1,30 @@
-import { Kysely, PostgresDialect, sql } from "kysely";
+import {
+	Kysely,
+	MysqlDialect,
+	PostgresDialect,
+	SqliteDialect,
+	sql,
+} from "kysely";
 import { Pool } from "pg";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import {
+	afterAll,
+	afterEach,
+	beforeAll,
+	describe,
+	expect,
+	it,
+	vi,
+} from "vitest";
 import { createKeys } from "../manager";
 import type { ApiKeyRecord } from "../types/api-key-types";
 import { ApiKeyErrorCode } from "../types/error-types";
 import { type KyselyDB, KyselyStore } from "./kysely";
+import {
+	EXPECTED_AUDIT_LOG_RESULTS,
+	EXPECTED_UPDATE_RESULTS,
+	runAuditLogQueries,
+	runUpdateChecks,
+} from "./store-contract";
 
 const REGEX_UPDATED_NAME = /Updated \d/;
 const MANY_SCOPES_COUNT = 25;
@@ -19,6 +39,9 @@ const MIXED_UPDATES_COUNT = 100;
 const MIXED_DELETES_COUNT = 50;
 const OWNER_TEST_COUNT = 100;
 const OWNERS_COUNT = 10;
+
+/** The test asserts on the write elsewhere; this only keeps a rejection handled. */
+const ignoreRejection = (_error: unknown) => null;
 
 describe("KyselyStore", () => {
 	let pool: Pool;
@@ -81,6 +104,66 @@ describe("KyselyStore", () => {
 	afterAll(async () => {
 		await sql`TRUNCATE TABLE apikey`.execute(db);
 		await db.destroy();
+	});
+
+	describe("update contract", () => {
+		it("updates like every store", async () => {
+			expect(await runUpdateChecks(store)).toEqual(EXPECTED_UPDATE_RESULTS);
+		});
+
+		it("keeps a revoke that commits while a usage write waits on the row", async () => {
+			const LOCK_POLLS = 100;
+			const LOCK_POLL_MS = 20;
+			const revokedAt = "2025-04-01T00:00:00.000Z";
+			const usedAt = "2025-04-02T00:00:00.000Z";
+			const { record } = await keys.create({ ownerId: "row_lock_owner" });
+
+			// Another connection revokes inside an open transaction, holding the
+			// row lock while the usage write starts.
+			const locker = await pool.connect();
+			let committed = false;
+			let usage: Promise<void> | undefined;
+			try {
+				const lockerPid = (await locker.query("SELECT pg_backend_pid() AS pid"))
+					.rows[0]?.pid;
+				await locker.query("BEGIN");
+				await locker.query(
+					"UPDATE apikey SET metadata = metadata || $1::jsonb WHERE id = $2",
+					[JSON.stringify({ revokedAt }), record.id]
+				);
+				usage = store.update(record.id, { lastUsedAt: usedAt });
+				// Observed now, so a rejection during polling isn't unhandled.
+				usage.catch(ignoreRejection);
+				// Commit only once Postgres reports the usage write waiting on the lock.
+				let blocked = false;
+				for (let poll = 0; poll < LOCK_POLLS && !blocked; poll++) {
+					// Only a session blocked by this locker counts.
+					const { rows } = await pool.query(
+						"SELECT count(*)::int AS waiting FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))",
+						[lockerPid]
+					);
+					blocked = rows[0]?.waiting > 0;
+					if (!blocked) {
+						await new Promise((resolve) => setTimeout(resolve, LOCK_POLL_MS));
+					}
+				}
+				expect(blocked).toBe(true);
+				await locker.query("COMMIT");
+				committed = true;
+				await usage;
+			} finally {
+				if (!committed) {
+					await locker.query("ROLLBACK");
+				}
+				locker.release();
+				// Let the write settle before afterEach truncates the table.
+				await usage?.catch(ignoreRejection);
+			}
+
+			const stored = await store.findById(record.id);
+			expect(stored?.revokedAt).toBe(revokedAt);
+			expect(stored?.lastUsedAt).toBe(usedAt);
+		});
 	});
 
 	describe("save", () => {
@@ -149,7 +232,8 @@ describe("KyselyStore", () => {
 			expect(result?.resources).toEqual(metadata.resources);
 			expect(result?.enabled).toBe(metadata.enabled);
 			expect(result?.expiresAt).toBe(metadata.expiresAt);
-			expect(result?.createdAt).toBe(metadata.createdAt);
+			// keypal sets createdAt itself when a key is created.
+			expect(result?.createdAt).toBe(record.createdAt);
 		});
 	});
 
@@ -208,12 +292,8 @@ describe("KyselyStore", () => {
 
 			const results = await store.findByOwner(ownerId);
 			expect(results).toHaveLength(2);
-			expect(results.some((r) => r.scopes?.includes("read"))).toBe(
-				true
-			);
-			expect(results.some((r) => r.scopes?.includes("write"))).toBe(
-				true
-			);
+			expect(results.some((r) => r.scopes?.includes("read"))).toBe(true);
+			expect(results.some((r) => r.scopes?.includes("write"))).toBe(true);
 		});
 	});
 
@@ -224,9 +304,9 @@ describe("KyselyStore", () => {
 				tags: ["test", "key", "more", "tags"],
 			});
 
-		const found = await store.findByTag("test");
-		expect(found).toHaveLength(1);
-		expect(found.at(0)?.id).toBe(record.id);
+			const found = await store.findByTag("test");
+			expect(found).toHaveLength(1);
+			expect(found.at(0)?.id).toBe(record.id);
 		});
 
 		it("should find all records by multiple tags (OR logic)", async () => {
@@ -258,9 +338,9 @@ describe("KyselyStore", () => {
 				tags: ["test"],
 			});
 
-		const found = await store.findByTag("test", "user_123");
-		expect(found).toHaveLength(1);
-		expect(found.at(0)?.id).toBe(record.id);
+			const found = await store.findByTag("test", "user_123");
+			expect(found).toHaveLength(1);
+			expect(found.at(0)?.id).toBe(record.id);
 		});
 
 		it("should find all records by owner and multiple tags", async () => {
@@ -274,9 +354,9 @@ describe("KyselyStore", () => {
 				tags: ["test", "key"],
 			});
 
-		const found = await store.findByTags(["test", "key"], "user_123");
-		expect(found).toHaveLength(1);
-		expect(found.at(0)?.id).toBe(record.id);
+			const found = await store.findByTags(["test", "key"], "user_123");
+			expect(found).toHaveLength(1);
+			expect(found.at(0)?.id).toBe(record.id);
 		});
 	});
 
@@ -891,9 +971,7 @@ describe("KyselyStore", () => {
 			// Verify via key manager
 			const verifyResult = await keys.verify(key);
 			expect(verifyResult.valid).toBe(true);
-			expect(verifyResult.record?.name).toBe(
-				"🔑 😊 Привет 你好 مرحبا"
-			);
+			expect(verifyResult.record?.name).toBe("🔑 😊 Привет 你好 مرحبا");
 
 			// Verify via direct storage lookup
 			const found = await store.findById(record.id);
@@ -962,21 +1040,17 @@ describe("KyselyStore", () => {
 	});
 
 	describe("Auto-Updating lastUsedAt", () => {
-		it("should update lastUsedAt when calling updateMetadata", async () => {
-			const before = new Date().toISOString();
+		it("should update lastUsedAt when calling update", async () => {
+			const usedAt = "2025-01-02T03:04:05.000Z";
 			const { record } = await keys.create({
 				ownerId: "user_last_used",
 				name: "Test Key",
 			});
 
-			// Update lastUsedAt
-			await store.update(record.id, {
-				lastUsedAt: new Date().toISOString(),
-			});
+			await store.update(record.id, { lastUsedAt: usedAt });
 
 			const found = await store.findById(record.id);
-			expect(found?.lastUsedAt).toBeDefined();
-			expect(found?.lastUsedAt).not.toBe(before);
+			expect(found?.lastUsedAt).toBe(usedAt);
 		});
 
 		it("should preserve other metadata when updating lastUsedAt", async () => {
@@ -1238,3 +1312,109 @@ describe("KyselyStore", () => {
 	});
 });
 
+describe("KyselyStore audit logs", () => {
+	// Suite-owned tables, so this suite runs alone and never touches others' rows.
+	const keyTable = "keypal_test_kysely_apikey";
+	const auditTable = "keypal_test_kysely_auditlog";
+	let db: Kysely<KyselyDB>;
+
+	beforeAll(async () => {
+		db = new Kysely<KyselyDB>({
+			dialect: new PostgresDialect({
+				pool: new Pool({
+					connectionString:
+						process.env.DATABASE_URL ||
+						"postgresql://keypal:keypal_dev@localhost:5433/keypal_kysely",
+				}),
+			}),
+		});
+		await sql`DROP TABLE IF EXISTS ${sql.table(keyTable)}, ${sql.table(auditTable)}`.execute(
+			db
+		);
+		await sql`
+			CREATE TABLE ${sql.table(keyTable)} (
+				id TEXT PRIMARY KEY,
+				"keyHash" TEXT NOT NULL UNIQUE,
+				metadata JSONB NOT NULL
+			)
+		`.execute(db);
+		await sql`
+			CREATE TABLE ${sql.table(auditTable)} (
+				id TEXT PRIMARY KEY,
+				"keyId" TEXT NOT NULL,
+				"ownerId" TEXT NOT NULL,
+				action TEXT NOT NULL,
+				timestamp TEXT NOT NULL,
+				data JSONB
+			)
+		`.execute(db);
+	});
+
+	afterAll(async () => {
+		try {
+			await sql`DROP TABLE IF EXISTS ${sql.table(keyTable)}, ${sql.table(auditTable)}`.execute(
+				db
+			);
+		} finally {
+			await db.destroy();
+		}
+	});
+
+	const store = () =>
+		new KyselyStore({
+			db,
+			table: keyTable,
+			provider: "pg",
+			auditLogTable: auditTable,
+		});
+
+	it("filters, orders and purges audit logs like every store", async () => {
+		expect(await runAuditLogQueries(store())).toEqual(
+			EXPECTED_AUDIT_LOG_RESULTS
+		);
+	});
+
+	it("saves and reads back audit log entries", async () => {
+		const keys = createKeys({
+			prefix: "sk_",
+			auditLogs: true,
+			storage: store(),
+		});
+		const { record } = await keys.create({ ownerId: "audit_owner" });
+		await keys.revoke(record.id, { userId: "admin" });
+
+		const logs = await keys.getLogs({ keyId: record.id });
+		expect(logs.map((log) => log.action).sort()).toEqual([
+			"created",
+			"revoked",
+		]);
+		expect(await keys.countLogs({ ownerId: "audit_owner" })).toBe(2);
+		expect(logs.find((log) => log.action === "revoked")?.data).toMatchObject({
+			userId: "admin",
+		});
+	});
+});
+
+describe("KyselyStore database detection", () => {
+	it.each([
+		["Postgres", () => new PostgresDialect({ pool: new Pool() })],
+		["MySQL", () => new MysqlDialect({ pool: {} as never })],
+		["SQLite", () => new SqliteDialect({ database: {} as never })],
+	])("detects %s without a provider option", (_name, dialect) => {
+		const warn = vi.spyOn(console, "warn").mockReturnValue(undefined);
+		const lazyDb = new Kysely<KyselyDB>({ dialect: dialect() });
+		new KyselyStore({ db: lazyDb, table: "apikey" });
+		expect(warn).not.toHaveBeenCalled();
+		warn.mockRestore();
+	});
+
+	it("accepts a Kysely instance typed with the app's own schema", () => {
+		// A type check as much as a runtime one: tsc rejects this line if the
+		// adapter only accepts Kysely<KyselyDB>.
+		type AppDatabase = { apikey: { id: string; keyHash: string } };
+		const appDb = new Kysely<AppDatabase>({
+			dialect: new PostgresDialect({ pool: new Pool() }),
+		});
+		expect(() => new KyselyStore({ db: appDb, table: "apikey" })).not.toThrow();
+	});
+});

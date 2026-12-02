@@ -552,8 +552,8 @@ async function main() {
 			do_not_optimize(await memoryStorage.findByOwner("user_0"));
 		});
 
-		bench("storage.updateMetadata()", async () => {
-			await memoryStorage.updateMetadata(testRecord.id, {
+		bench("storage.update()", async () => {
+			await memoryStorage.update(testRecord.id, {
 				lastUsedAt: new Date().toISOString(),
 			});
 		});

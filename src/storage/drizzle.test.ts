@@ -1,4 +1,5 @@
 import { drizzle } from "drizzle-orm/node-postgres";
+import { jsonb, pgTable, text } from "drizzle-orm/pg-core";
 import { Pool } from "pg";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { apikey } from "../drizzle/schema";
@@ -6,6 +7,12 @@ import { createKeys } from "../manager";
 import type { ApiKeyRecord } from "../types/api-key-types";
 import { ApiKeyErrorCode } from "../types/error-types";
 import { DrizzleStore } from "./drizzle";
+import {
+	EXPECTED_AUDIT_LOG_RESULTS,
+	EXPECTED_UPDATE_RESULTS,
+	runAuditLogQueries,
+	runUpdateChecks,
+} from "./store-contract";
 
 const REGEX_UPDATED_NAME = /Updated \d/;
 const MANY_SCOPES_COUNT = 25;
@@ -20,6 +27,9 @@ const MIXED_UPDATES_COUNT = 100;
 const MIXED_DELETES_COUNT = 50;
 const OWNER_TEST_COUNT = 100;
 const OWNERS_COUNT = 10;
+
+/** The test asserts on the write elsewhere; this only keeps a rejection handled. */
+const ignoreRejection = (_error: unknown) => null;
 
 describe("DrizzleStore", () => {
 	let pool: Pool;
@@ -83,6 +93,66 @@ describe("DrizzleStore", () => {
 
 	afterAll(async () => {
 		await pool.end();
+	});
+
+	describe("update contract", () => {
+		it("updates like every store", async () => {
+			expect(await runUpdateChecks(store)).toEqual(EXPECTED_UPDATE_RESULTS);
+		});
+
+		it("keeps a revoke that commits while a usage write waits on the row", async () => {
+			const LOCK_POLLS = 100;
+			const LOCK_POLL_MS = 20;
+			const revokedAt = "2025-04-01T00:00:00.000Z";
+			const usedAt = "2025-04-02T00:00:00.000Z";
+			const { record } = await keys.create({ ownerId: "row_lock_owner" });
+
+			// Another connection revokes inside an open transaction, holding the
+			// row lock while the usage write starts.
+			const locker = await pool.connect();
+			let committed = false;
+			let usage: Promise<void> | undefined;
+			try {
+				const lockerPid = (await locker.query("SELECT pg_backend_pid() AS pid"))
+					.rows[0]?.pid;
+				await locker.query("BEGIN");
+				await locker.query(
+					"UPDATE apikey SET metadata = metadata || $1::jsonb WHERE id = $2",
+					[JSON.stringify({ revokedAt }), record.id]
+				);
+				usage = store.update(record.id, { lastUsedAt: usedAt });
+				// Observed now, so a rejection during polling isn't unhandled.
+				usage.catch(ignoreRejection);
+				// Commit only once Postgres reports the usage write waiting on the lock.
+				let blocked = false;
+				for (let poll = 0; poll < LOCK_POLLS && !blocked; poll++) {
+					// Only a session blocked by this locker counts.
+					const { rows } = await pool.query(
+						"SELECT count(*)::int AS waiting FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))",
+						[lockerPid]
+					);
+					blocked = rows[0]?.waiting > 0;
+					if (!blocked) {
+						await new Promise((resolve) => setTimeout(resolve, LOCK_POLL_MS));
+					}
+				}
+				expect(blocked).toBe(true);
+				await locker.query("COMMIT");
+				committed = true;
+				await usage;
+			} finally {
+				if (!committed) {
+					await locker.query("ROLLBACK");
+				}
+				locker.release();
+				// Let the write settle before afterEach truncates the table.
+				await usage?.catch(ignoreRejection);
+			}
+
+			const stored = await store.findById(record.id);
+			expect(stored?.revokedAt).toBe(revokedAt);
+			expect(stored?.lastUsedAt).toBe(usedAt);
+		});
 	});
 
 	describe("save", () => {
@@ -181,12 +251,8 @@ describe("DrizzleStore", () => {
 
 			const results = await store.findByOwner(ownerId);
 			expect(results).toHaveLength(2);
-			expect(results.some((r) => r.scopes?.includes("read"))).toBe(
-				true
-			);
-			expect(results.some((r) => r.scopes?.includes("write"))).toBe(
-				true
-			);
+			expect(results.some((r) => r.scopes?.includes("read"))).toBe(true);
+			expect(results.some((r) => r.scopes?.includes("write"))).toBe(true);
 		});
 	});
 
@@ -864,9 +930,7 @@ describe("DrizzleStore", () => {
 			// Verify via key manager
 			const verifyResult = await keys.verify(key);
 			expect(verifyResult.valid).toBe(true);
-			expect(verifyResult.record?.name).toBe(
-				"🔑 😊 Привет 你好 مرحبا"
-			);
+			expect(verifyResult.record?.name).toBe("🔑 😊 Привет 你好 مرحبا");
 
 			// Verify via direct storage lookup
 			const found = await store.findById(record.id);
@@ -935,21 +999,17 @@ describe("DrizzleStore", () => {
 	});
 
 	describe("Auto-Updating lastUsedAt", () => {
-		it("should update lastUsedAt when calling updateMetadata", async () => {
-			const before = new Date().toISOString();
+		it("should update lastUsedAt when calling update", async () => {
+			const usedAt = "2025-01-02T03:04:05.000Z";
 			const { record } = await keys.create({
 				ownerId: "user_last_used",
 				name: "Test Key",
 			});
 
-			// Update lastUsedAt
-			await store.update(record.id, {
-				lastUsedAt: new Date().toISOString(),
-			});
+			await store.update(record.id, { lastUsedAt: usedAt });
 
 			const found = await store.findById(record.id);
-			expect(found?.lastUsedAt).toBeDefined();
-			expect(found?.lastUsedAt).not.toBe(before);
+			expect(found?.lastUsedAt).toBe(usedAt);
 		});
 
 		it("should preserve other metadata when updating lastUsedAt", async () => {
@@ -1207,6 +1267,95 @@ describe("DrizzleStore", () => {
 			for (const ownerKeys of results) {
 				expect(ownerKeys).toHaveLength(OWNER_TEST_COUNT / OWNERS_COUNT);
 			}
+		});
+	});
+});
+
+describe("DrizzleStore audit logs", () => {
+	// Suite-owned tables, so this suite runs alone and never touches others' rows.
+	const keyTable = pgTable("keypal_test_drizzle_apikey", {
+		id: text("id").primaryKey(),
+		keyHash: text("key_hash").notNull(),
+		metadata: jsonb("metadata").notNull(),
+	});
+	const auditlog = pgTable("keypal_test_drizzle_auditlog", {
+		id: text("id").primaryKey(),
+		keyId: text("key_id").notNull(),
+		ownerId: text("owner_id").notNull(),
+		action: text("action").notNull(),
+		timestamp: text("timestamp").notNull(),
+		data: jsonb("data"),
+	});
+	let pool: Pool;
+
+	beforeAll(async () => {
+		pool = new Pool({
+			connectionString:
+				process.env.DATABASE_URL ||
+				"postgresql://keypal:keypal_dev@localhost:5434/keypal_drizzle",
+		});
+		await pool.query(`
+			DROP TABLE IF EXISTS keypal_test_drizzle_apikey, keypal_test_drizzle_auditlog;
+			CREATE TABLE keypal_test_drizzle_apikey (
+				id TEXT PRIMARY KEY,
+				key_hash TEXT NOT NULL UNIQUE,
+				metadata JSONB NOT NULL
+			);
+			CREATE TABLE keypal_test_drizzle_auditlog (
+				id TEXT PRIMARY KEY,
+				key_id TEXT NOT NULL,
+				owner_id TEXT NOT NULL,
+				action TEXT NOT NULL,
+				timestamp TEXT NOT NULL,
+				data JSONB
+			);
+		`);
+	});
+
+	afterAll(async () => {
+		try {
+			await pool.query(
+				"DROP TABLE IF EXISTS keypal_test_drizzle_apikey, keypal_test_drizzle_auditlog"
+			);
+		} finally {
+			await pool.end();
+		}
+	});
+
+	it("filters, orders and purges audit logs like every store", async () => {
+		expect(
+			await runAuditLogQueries(
+				new DrizzleStore({
+					db: drizzle(pool),
+					table: keyTable,
+					auditLogTable: auditlog,
+				})
+			)
+		).toEqual(EXPECTED_AUDIT_LOG_RESULTS);
+	});
+
+	it("saves and reads back audit log entries", async () => {
+		const db = drizzle(pool);
+		const keys = createKeys({
+			prefix: "sk_",
+			auditLogs: true,
+			storage: new DrizzleStore({
+				db,
+				table: keyTable,
+				auditLogTable: auditlog,
+			}),
+		});
+		const { record } = await keys.create({ ownerId: "audit_owner" });
+		await keys.revoke(record.id, { userId: "admin" });
+
+		const logs = await keys.getLogs({ keyId: record.id });
+		expect(logs.map((log) => log.action).sort()).toEqual([
+			"created",
+			"revoked",
+		]);
+		expect(await keys.countLogs({ ownerId: "audit_owner" })).toBe(2);
+		expect(logs.find((log) => log.action === "revoked")?.data).toMatchObject({
+			userId: "admin",
 		});
 	});
 });

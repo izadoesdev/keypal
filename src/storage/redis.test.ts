@@ -1,8 +1,14 @@
 import Redis from "ioredis";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createKeys } from "../manager";
 import type { ApiKeyRecord } from "../types/api-key-types";
 import { RedisStore } from "./redis";
+import {
+	EXPECTED_AUDIT_LOG_RESULTS,
+	EXPECTED_UPDATE_RESULTS,
+	runAuditLogQueries,
+	runUpdateChecks,
+} from "./store-contract";
 
 describe("RedisStore", () => {
 	let redis: Redis;
@@ -52,6 +58,12 @@ describe("RedisStore", () => {
 
 	afterEach(async () => {
 		await redis.quit();
+	});
+
+	describe("update contract", () => {
+		it("updates like every store", async () => {
+			expect(await runUpdateChecks(store)).toEqual(EXPECTED_UPDATE_RESULTS);
+		});
 	});
 
 	describe("save", () => {
@@ -154,9 +166,7 @@ describe("RedisStore", () => {
 			const found = await store.findByOwner(ownerId);
 			expect(found).toHaveLength(2);
 			expect(found.some((r) => r.scopes?.includes("read"))).toBe(true);
-			expect(found.some((r) => r.scopes?.includes("write"))).toBe(
-				true
-			);
+			expect(found.some((r) => r.scopes?.includes("write"))).toBe(true);
 		});
 
 		it("should return empty array for non-existent owner", async () => {
@@ -351,28 +361,13 @@ describe("RedisStore", () => {
 			expect(foundNew2.some((r) => r.id === record.id)).toBe(true);
 		});
 
-		it("should delete hash key when revoking", async () => {
-			const { record } = await keys.create({
-				ownerId: "user_revoke",
-			});
+		it("keeps a revoked key findable so verify reports it as revoked", async () => {
+			const { key, record } = await keys.create({ ownerId: "user_revoke" });
+			await keys.revoke(record.id);
 
-			// Initially hash lookup works
-			const foundBefore = await store.findByHash(record.keyHash);
-			expect(foundBefore).not.toBeNull();
-
-			// Revoke the key
-			await store.update(record.id, {
-				revokedAt: new Date().toISOString(),
-			});
-
-			// After revocation, hash lookup should fail
-			const foundAfter = await store.findByHash(record.keyHash);
-			expect(foundAfter).toBeNull();
-
-			// But the record itself should still exist
-			const recordById = await store.findById(record.id);
-			expect(recordById).not.toBeNull();
-			expect(recordById?.revokedAt).toBeDefined();
+			const found = await store.findByHash(record.keyHash);
+			expect(found?.revokedAt).toBeTruthy();
+			expect((await keys.verify(key)).errorCode).toBe("REVOKED");
 		});
 
 		it("should handle case-insensitive tags", async () => {
@@ -538,6 +533,167 @@ describe("RedisStore", () => {
 		});
 	});
 
+	describe("concurrent updates", () => {
+		it("does not undo a revoke with a write based on a stale read", async () => {
+			const { record } = await keys.create({ ownerId: "user_1" });
+			const staleCopy = await redis.get(`apikey:${record.id}`);
+			await store.update(record.id, { revokedAt: new Date().toISOString() });
+
+			// The usage write read the record before the revoke landed.
+			const get = vi.spyOn(redis, "get").mockResolvedValueOnce(staleCopy);
+			await store.update(record.id, { lastUsedAt: new Date().toISOString() });
+			get.mockRestore();
+
+			const stored = await store.findById(record.id);
+			expect(stored?.revokedAt).toBeTruthy();
+			expect(stored?.lastUsedAt).toBeTruthy();
+		});
+
+		it("keeps a revoked key's expiry when it is updated later", async () => {
+			const { record } = await keys.create({ ownerId: "user_1" });
+			await store.update(record.id, { revokedAt: new Date().toISOString() });
+			await store.setTtl(record.id, 60);
+			await store.update(record.id, { name: "renamed" });
+			expect(await redis.ttl(`apikey:${record.id}`)).toBeGreaterThan(0);
+		});
+	});
+
+	describe("owner moves", () => {
+		it("keeps a key moved to another owner out of the old owner's results", async () => {
+			const { record } = await keys.create({
+				ownerId: "owner_a",
+				tags: ["prod"],
+			});
+			await store.update(record.id, { ownerId: "owner_b" });
+			// What a racing move leaves behind: the old owner's index still lists it.
+			await redis.sadd("apikey:owner:owner_a", record.id);
+
+			expect(await store.findByTag("prod", "owner_a")).toEqual([]);
+			await store.deleteByOwner("owner_a");
+			expect(await store.findById(record.id)).not.toBeNull();
+		});
+
+		it("keeps a skipped key's index entry if it moves back before cleanup", async () => {
+			const { record: moved } = await keys.create({ ownerId: "owner_b" });
+			const { record: owned } = await keys.create({ ownerId: "owner_a" });
+			// A stale entry: A's index lists a key that B owns, so the owner check skips it.
+			await redis.sadd("apikey:owner:owner_a", moved.id);
+
+			// Pause deleteByOwner after its owner-checked deletes, right before the
+			// cleanup pipeline runs, and move the skipped key to A in that gap.
+			const realPipeline = redis.pipeline.bind(redis);
+			let pipelinesInDelete = 0;
+			let armed = true;
+			const pipeline = vi.spyOn(redis, "pipeline").mockImplementation(((
+				...args: Parameters<typeof redis.pipeline>
+			) => {
+				const created = realPipeline(...args);
+				if (armed && ++pipelinesInDelete === 2) {
+					armed = false;
+					const exec = created.exec.bind(created);
+					created.exec = async () => {
+						await store.update(moved.id, { ownerId: "owner_a" });
+						return exec();
+					};
+				}
+				return created;
+			}) as typeof redis.pipeline);
+
+			await store.deleteByOwner("owner_a");
+			pipeline.mockRestore();
+
+			expect(await store.findById(owned.id)).toBeNull();
+			const ownedByA = (await store.findByOwner("owner_a")).map((r) => r.id);
+			expect(ownedByA).toEqual([moved.id]);
+		});
+
+		it("keeps the final owner indexed when two owner moves race", async () => {
+			const { record } = await keys.create({ ownerId: "owner_a" });
+			// Pause the A→B move after its record write, right before its index
+			// changes, and run a full B→A move in that gap.
+			const realPipeline = redis.pipeline.bind(redis);
+			let armed = true;
+			const pipeline = vi.spyOn(redis, "pipeline").mockImplementation(((
+				...args: Parameters<typeof redis.pipeline>
+			) => {
+				const created = realPipeline(...args);
+				if (armed) {
+					armed = false;
+					const exec = created.exec.bind(created);
+					created.exec = async () => {
+						await store.update(record.id, { ownerId: "owner_a" });
+						return exec();
+					};
+				}
+				return created;
+			}) as typeof redis.pipeline);
+
+			await store.update(record.id, { ownerId: "owner_b" });
+			pipeline.mockRestore();
+
+			expect((await store.findById(record.id))?.ownerId).toBe("owner_a");
+			const ownedByA = (await store.findByOwner("owner_a")).map((r) => r.id);
+			expect(ownedByA).toEqual([record.id]);
+		});
+
+		it("repairs a missing owner index entry when the owner update is repeated", async () => {
+			const { record } = await keys.create({ ownerId: "owner_a" });
+			await store.update(record.id, { ownerId: "owner_b" });
+			await redis.srem("apikey:owner:owner_b", record.id);
+
+			await store.update(record.id, { ownerId: "owner_b" });
+			expect(await store.findByOwner("owner_b")).toHaveLength(1);
+		});
+	});
+
+	describe("hash collisions", () => {
+		it("lets only one of two concurrent saves claim a hash", async () => {
+			const base = {
+				ownerId: "user_1",
+				keyHash: "same_hash",
+				scopes: [],
+				enabled: true,
+				expiresAt: null,
+			};
+			const results = await Promise.allSettled([
+				store.save({ ...base, id: "first" }),
+				store.save({ ...base, id: "second" }),
+			]);
+			expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+			const winner = await store.findByHash("same_hash");
+			expect(["first", "second"]).toContain(winner?.id);
+			// The loser's record was released, not left unreachable.
+			const loser = winner?.id === "first" ? "second" : "first";
+			expect(await store.findById(loser)).toBeNull();
+		});
+
+		it("refuses a second record with the same key hash", async () => {
+			const { record } = await keys.create({ ownerId: "user_1" });
+			await expect(store.save({ ...record, id: "other_id" })).rejects.toThrow(
+				"hash collision"
+			);
+		});
+	});
+
+	describe("tag index drift", () => {
+		it("ignores a tag index entry the record no longer has", async () => {
+			const { record } = await keys.create({ ownerId: "user_1", tags: ["a"] });
+			// What a lost race between two tag updates leaves behind.
+			await redis.sadd("apikey:tag:b", record.id);
+
+			expect(await store.findByTag("b")).toEqual([]);
+			expect(await store.findByTag("a")).toHaveLength(1);
+		});
+	});
+
+	describe("audit logs", () => {
+		it("filters, orders and purges audit logs like every store", async () => {
+			expect(await runAuditLogQueries(store)).toEqual(
+				EXPECTED_AUDIT_LOG_RESULTS
+			);
+		});
+	});
+
 	describe("setTtl", () => {
 		it("should set TTL on a record", async () => {
 			const { record } = await keys.create({
@@ -663,6 +819,32 @@ describe("RedisStore", () => {
 			const found = await store.findById(record.id);
 			expect(found?.tags).toBeDefined();
 			expect(Array.isArray(found?.tags)).toBe(true);
+		});
+	});
+
+	describe("revoked key expiry", () => {
+		const REVOKED_TTL_SECONDS = 30;
+
+		it("expires a revoked key when keypal owns the Redis store", async () => {
+			const owned = createKeys({
+				prefix: "sk_",
+				storage: "redis",
+				redis,
+				revokedKeyTtl: REVOKED_TTL_SECONDS,
+			});
+			const { record } = await owned.create({ ownerId: "user_1" });
+			await owned.revoke(record.id);
+
+			const ttl = await redis.ttl(`apikey:${record.id}`);
+			expect(ttl).toBeGreaterThan(0);
+			expect(ttl).toBeLessThanOrEqual(REVOKED_TTL_SECONDS);
+		});
+
+		it("keeps a revoked key in a store the app passed in", async () => {
+			const { record } = await keys.create({ ownerId: "user_1" });
+			await keys.revoke(record.id);
+
+			expect(await redis.ttl(`apikey:${record.id}`)).toBe(-1);
 		});
 	});
 });

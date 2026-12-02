@@ -1,0 +1,65 @@
+---
+title: keypal documentation
+sidebar:
+  label: Introduction
+description: "keypal is API key authentication for TypeScript: issue keys, verify them on every request, scope and revoke them, with memory, Redis or SQL storage."
+---
+
+keypal issues API keys, stores only their hashes, and checks incoming requests against them. It reads the key from the request headers, rejects keys that are unknown, revoked, expired, or disabled, and gives you the stored record so you can check its scopes.
+
+Keys can live in memory, Redis, or a SQL database through Drizzle, Kysely, or Prisma. If you already have an API keys table, keypal can verify against it without moving your data.
+
+```ts
+import { createKeys } from 'keypal'
+
+const keys = createKeys({ prefix: 'sk_' })
+
+// Issue a key. `key` is the secret: show it to the user once, then discard it.
+const { key, record } = await keys.create({
+  ownerId: 'user_123',
+  scopes: ['read'],
+})
+
+// Check a request.
+export async function handler(request: Request) {
+  const result = await keys.verify(request.headers)
+  if (!result.record) {
+    return Response.json({ error: result.errorCode }, { status: 401 })
+  }
+  if (!keys.hasScope(result.record, 'read')) {
+    return Response.json({ error: 'forbidden' }, { status: 403 })
+  }
+  return Response.json({ owner: result.record.ownerId })
+}
+```
+
+## Get started
+
+<CardGroup cols={3}>
+  <Card title="Installation" href="/getting-started/installation" icon="download">
+    Add keypal and the client for your storage.
+  </Card>
+  <Card title="Quick start" href="/getting-started/quick-start" icon="rocket">
+    Create a key and verify your first request.
+  </Card>
+  <Card title="Configuration" href="/getting-started/configuration" icon="settings">
+    Every option `createKeys` takes.
+  </Card>
+</CardGroup>
+
+## Go deeper
+
+<CardGroup cols={2}>
+  <Card title="Concepts" href="/concepts/api-keys" icon="book-open">
+    How verification works, and what scopes, expiry, tags, caching, and audit logs do.
+  </Card>
+  <Card title="Storage" href="/storage/overview" icon="database">
+    Memory, Redis, Drizzle, Kysely, Prisma, or your own.
+  </Card>
+  <Card title="API reference" href="/api-reference/create-keys" icon="code">
+    Every manager method and what it returns.
+  </Card>
+  <Card title="Utilities" href="/utilities/standalone-functions" icon="wrench">
+    Hashing, scope checks, and errors without a manager.
+  </Card>
+</CardGroup>

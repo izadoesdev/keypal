@@ -118,6 +118,10 @@ jobs:
         env:
           DATABASE_URL: postgresql://keypal:keypal_dev@localhost:5435/keypal_prisma
 
+      # After the Prisma schema push, so the generated client's types exist.
+      - name: Type check
+        run: bun run typecheck
+
   build:
     name: Build
     runs-on: ubuntu-latest

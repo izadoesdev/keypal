@@ -1,0 +1,1231 @@
+---
+import CodeBlock from "blume/components/content/CodeBlock.astro";
+import PageLayout from "blume/components/layout/PageLayout.astro";
+import data from "blume:data";
+import { NPM, REPO } from "../components/brand";
+import { formatCount, formatStars, getRepoStats } from "../components/github";
+import PixelKey from "../components/PixelKey.astro";
+import SiteFooter from "../components/SiteFooter.astro";
+import SiteNav from "../components/SiteNav.astro";
+
+const { config } = data;
+const pageTitle = "keypal: API key authentication for TypeScript";
+const repo = REPO;
+const npm = NPM;
+
+const stats = await getRepoStats();
+
+const installs = [
+  { id: "npm", label: "npm", text: "npm install keypal" },
+  { id: "pnpm", label: "pnpm", text: "pnpm add keypal" },
+  { id: "bun", label: "bun", text: "bun add keypal" },
+  {
+    id: "prompt",
+    label: "Prompt",
+    text: "Add API key auth to this app with keypal",
+    copy: "Add API key authentication to this app with the keypal npm package. Read https://keypal.dev/llms-full.txt before writing code.",
+  },
+  { id: "llms", label: "llms.txt", text: "https://keypal.dev/llms-full.txt" },
+];
+
+const worksWith = ["Next.js", "Hono", "Express", "Elysia", "Fastify", "Bun", "Deno", "Node.js", "Redis", "PostgreSQL", "MySQL", "MariaDB", "SQLite", "Drizzle", "Kysely", "Prisma"];
+
+const features = [
+  { title: "Hashed at rest.", body: "SHA-256 or SHA-512, an optional salt, and timing-safe comparison.", chips: ["sk_live_9fK2…", "→", "a3f9e1…"] },
+  { title: "One call per request.", body: "Reads Bearer or x-api-key and tells you exactly why a key failed.", chips: ["REVOKED", "EXPIRED", "DISABLED"] },
+  { title: "Scopes and resources.", body: "Global scopes, per-resource scopes, and broad scopes that imply narrow ones.", chips: ["read", "write", "project:42"] },
+  { title: "Instant revocation.", body: "verify reads the stored key every time. Revoked on one server, rejected on all.", status: true },
+  { title: "Rotation.", body: "A new key with the same settings. The old one stops working at once.", chips: ["rotate(id)", "→", "new key"] },
+  { title: "Expiry that fails closed.", body: "Keys stop working at the date you set. An unreadable date counts as expired.", chips: ["expiresAt: 2027-01-01"] },
+  { title: "Usage tracking.", body: "lastUsedAt, written at most once a minute so busy keys stay cheap.", chips: ["2m ago", "3d ago", "never"] },
+  { title: "Audit logs.", body: "Who created, rotated, disabled or revoked each key, queryable later.", chips: ["12:04 revoked key_8f2"] },
+  { title: "Bring your own table.", body: "Already store keys? Pass findByHash and verify returns your rows, typed.", chips: ["{ findByHash }"] },
+];
+
+const examples = [
+  {
+    id: "create",
+    label: "Create a key",
+    file: "keys.ts",
+    note: "The secret comes back once. keypal saves only its hash, with the owner, scopes and expiry you set.",
+    code: `import { createKeys } from "keypal";
+import { RedisStore } from "keypal/redis";
+
+export const keys = createKeys({
+  prefix: "sk_live_",
+  storage: new RedisStore({ client: redis }),
+});
+
+const { key, record } = await keys.create({
+  ownerId: "org_42",
+  name: "Production server",
+  scopes: ["read", "write"],
+  expiresAt: "2027-01-01T00:00:00Z",
+});`,
+  },
+  {
+    id: "verify",
+    label: "Verify a request",
+    file: "middleware.ts",
+    note: "One call finds the key in the headers, checks it, and records when it was last used.",
+    code: `export async function requireKey(req: Request) {
+  const { record, errorCode } = await keys.verify(req.headers);
+
+  if (!record) {
+    // MISSING_KEY, INVALID_KEY, REVOKED, EXPIRED, DISABLED
+    return Response.json({ errorCode }, { status: 401 });
+  }
+  if (!keys.hasScope(record, "write")) {
+    return Response.json({ error: "forbidden" }, { status: 403 });
+  }
+  return record;
+}`,
+  },
+  {
+    id: "table",
+    label: "Your own table",
+    file: "keys.ts",
+    note: "Keep your existing API keys table. verify runs every check and returns your row type.",
+    code: `export const keys = createKeys({
+  prefix: "sk_live_",
+  storage: {
+    findByHash: async (keyHash) =>
+      (await db.query.apiKeys.findFirst({
+        where: eq(apiKeys.keyHash, keyHash),
+      })) ?? null,
+    update: async (id, { lastUsedAt }) => {
+      await db.update(apiKeys)
+        .set({ lastUsedAt: new Date(lastUsedAt) })
+        .where(eq(apiKeys.id, id));
+    },
+  },
+});`,
+  },
+  {
+    id: "lifecycle",
+    label: "Revoke & rotate",
+    file: "admin.ts",
+    note: "Changes apply on every server at once, and land in the audit log when it's on.",
+    code: `// Stop a leaked key everywhere, now.
+await keys.revoke(keyId, { userId: "ana@acme.dev" });
+
+// Replace a key, keeping its scopes and expiry.
+const { key, record } = await keys.rotate(keyId);
+
+// Pause a key without deleting it.
+await keys.disable(keyId);
+await keys.enable(keyId);`,
+  },
+];
+
+const adapters = [
+  { name: "Redis", kind: "KEY-VALUE", href: "/docs/storage/redis" },
+  { name: "Drizzle", kind: "SQL", href: "/docs/storage/drizzle" },
+  { name: "Kysely", kind: "SQL", href: "/docs/storage/kysely" },
+  { name: "Prisma", kind: "SQL", href: "/docs/storage/prisma" },
+  { name: "Your table", kind: "ANY", href: "/docs/storage/custom-storage" },
+  { name: "Memory", kind: "TESTS", href: "/docs/storage/memory" },
+];
+---
+
+<PageLayout
+  analytics={config.analytics}
+  banner={config.banner}
+  favicon={config.favicon}
+  fontCssVars={data.fontCssVars}
+  logo={config.logo}
+  navigation={data.navigation}
+  ogEnabled={config.og.enabled}
+  page={{ description: config.description, route: "/", title: pageTitle }}
+  searchEnabled={config.search.enabled}
+  site={{ description: config.description, title: config.title }}
+  siteUrl={config.site}
+  themeMode={config.theme.mode}
+>
+  <div class="kp" data-kp-landing>
+    <SiteNav current="readme" />
+
+    <div class="kp-split">
+      <!-- Left: fixed brand panel -->
+      <aside class="kp-left">
+        <div class="kp-scan" aria-hidden="true"></div>
+        <PixelKey animate class="kp-key" grain />
+
+        <div class="kp-left-inner">
+          <a class="kp-pill" href="/docs/storage/custom-storage">
+            <span class="kp-pill-tag">New</span>
+            Verify keys in your own table
+            <span aria-hidden="true">→</span>
+          </a>
+          <h1 class="kp-h1">API key authentication for TypeScript</h1>
+          <div class="kp-ctas">
+            <a class="kp-btn kp-btn-solid" href="/docs/getting-started/quick-start">Get Started</a>
+            <a class="kp-btn kp-btn-ghost" href={repo} rel="noopener noreferrer" target="_blank">
+              <span aria-hidden="true" class="kp-star">★</span>
+              Star on GitHub
+              {stats && <span class="kp-btn-count">{formatStars(stats.stars)}</span>}
+              <i aria-hidden="true" class="kp-cross kp-cross-tl"></i>
+              <i aria-hidden="true" class="kp-cross kp-cross-br"></i>
+            </a>
+          </div>
+        </div>
+
+        <footer class="kp-left-foot">
+          <nav aria-label="Secondary">
+            <a href="/docs">Docs</a><span>/</span><a href="/changelog">Changelog</a><span>/</span><a href="/docs/community/contributing">Contributing</a><span>/</span><a href={npm} rel="noopener noreferrer" target="_blank">npm</a>
+          </nav>
+          <span class="kp-foot-mit">MIT</span>
+        </footer>
+      </aside>
+
+      <!-- Right: the readme -->
+      <div class="kp-right">
+        <section class="kp-block">
+          <h2 class="kp-label-line"><span>Readme</span></h2>
+          <p class="kp-lead">
+            API keys that live <b>inside your app</b>. Issue them, check them on every request, scope
+            them, and revoke them everywhere at once. One dependency, typed end to end, with only key hashes stored in <b>the database you already run</b>.
+          </p>
+
+          <div class="kp-install" data-tabs>
+            <div class="kp-install-tabs" role="tablist" aria-label="Install">
+              {
+                installs.map((item, i) => (
+                  <button aria-controls={`kp-i-${item.id}`} id={`kp-it-${item.id}`} aria-selected={i === 0 ? "true" : "false"} data-tab={item.id} role="tab" type="button">
+                    {item.label}
+                  </button>
+                ))
+              }
+            </div>
+            {
+              installs.map((item, i) => (
+                <div class="kp-install-row" data-panel={item.id} hidden={i !== 0} id={`kp-i-${item.id}`} aria-labelledby={`kp-it-${item.id}`} role="tabpanel">
+                  <code>
+                    {item.id === "npm" || item.id === "pnpm" || item.id === "bun" ? (
+                      <>
+                        <span class="kp-pm">{item.text.split(" ")[0]}</span> {item.text.split(" ").slice(1).join(" ")}
+                      </>
+                    ) : (
+                      item.text
+                    )}
+                  </code>
+                  <button aria-label={`Copy ${item.label}`} class="kp-copy" data-copy={item.copy ?? item.text} type="button">
+                    <svg aria-hidden="true" class="kp-i-copy" fill="none" height="15" stroke="currentColor" stroke-width="1.6" viewBox="0 0 24 24" width="15"><rect height="13" width="13" x="9" y="9"></rect><path d="M5 15H4V4h11v1"></path></svg>
+                    <svg aria-hidden="true" class="kp-i-check" fill="none" height="15" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" width="15"><path d="M20 6 9 17l-5-5"></path></svg>
+                  </button>
+                </div>
+              ))
+            }
+          </div>
+
+          <div class="kp-marquee-head"><span class="kp-rule"></span><span class="kp-mono">Works with</span></div>
+          <div class="kp-marquee" aria-label="Works with">
+            <div class="kp-marquee-track">
+              {[...worksWith, ...worksWith].map((name, i) => <span aria-hidden={i >= worksWith.length ? "true" : undefined}>{name}</span>)}
+            </div>
+          </div>
+        </section>
+
+        <section class="kp-block">
+          <h2 class="kp-label-line kp-label-big"><span>Features</span></h2>
+          <div class="kp-grid">
+            {
+              features.map((f, i) => (
+                <article class="kp-cell">
+                  <span class="kp-num">{String(i + 1).padStart(2, "0")}</span>
+                  <h3>{f.title}</h3>
+                  <p>{f.body}</p>
+                  <div class="kp-chips">
+                    {f.status ? (
+                      <>
+                        <span class="kp-chip"><i class="kp-dot kp-dot-ok"></i>active</span>
+                        <span class="kp-chip"><i class="kp-dot kp-dot-bad"></i>revoked</span>
+                        <span class="kp-chip"><i class="kp-dot kp-dot-warn"></i>expired</span>
+                      </>
+                    ) : (
+                      f.chips?.map((c) => (c === "→" ? <span class="kp-arrow">→</span> : <span class="kp-chip">{c}</span>))
+                    )}
+                  </div>
+                </article>
+              ))
+            }
+          </div>
+        </section>
+
+        <section class="kp-block">
+          <p class="kp-sub">Everything below is the real API. Nothing to configure in a dashboard.</p>
+          <div class="kp-code" data-tabs>
+            <div class="kp-code-main">
+              <div class="kp-code-file" data-file>{examples[0]?.file}</div>
+              {
+                examples.map((ex, i) => (
+                  <div class="kp-code-body" data-panel={ex.id} hidden={i !== 0} id={`kp-c-${ex.id}`} aria-labelledby={`kp-ct-${ex.id}`} role="tabpanel">
+                    <CodeBlock code={ex.code} icons={false} lang="ts" />
+                  </div>
+                ))
+              }
+            </div>
+            <div class="kp-code-side">
+              <div role="tablist" aria-label="Examples">
+                {
+                  examples.map((ex, i) => (
+                    <button aria-controls={`kp-c-${ex.id}`} id={`kp-ct-${ex.id}`} aria-selected={i === 0 ? "true" : "false"} data-file={ex.file} data-note={ex.note} data-tab={ex.id} role="tab" type="button">
+                      {ex.label}
+                    </button>
+                  ))
+                }
+              </div>
+              <p class="kp-code-note" data-note>{examples[0]?.note}</p>
+            </div>
+          </div>
+        </section>
+
+        <section class="kp-block">
+          <div class="kp-strip-head">
+            <span class="kp-mono">Storage adapters</span>
+            <a class="kp-mono kp-link" href="/docs/storage/overview">Compare all →</a>
+          </div>
+          <div class="kp-adapters">
+            {
+              adapters.map((a) => (
+                <a href={a.href}>
+                  <span>{a.name}</span>
+                  <span class="kp-kind">{a.kind}</span>
+                </a>
+              ))
+            }
+          </div>
+          <p class="kp-sub mt-6">
+            The core has no database dependencies. Each adapter has its own import path, and its
+            client is an optional peer you already have installed.
+          </p>
+        </section>
+
+        <section class="kp-block">
+          <h2 class="kp-label-line kp-label-big"><span>Open source</span></h2>
+          <div class="kp-oss">
+            <div class="kp-oss-main">
+              <p class="kp-sub">
+                keypal is MIT licensed and built in the open. Read the code, file an issue, or send a
+                pull request; the contributing guide covers running every database test locally.
+              </p>
+              {
+                stats && stats.contributors.length > 0 && (
+                  <div class="kp-avatars">
+                    {stats.contributors.map((c, i) => (
+                      <a href={c.url} rel="noopener noreferrer" style={`--i:${i}`} target="_blank" title={c.login}>
+                        <img alt={c.login} decoding="async" height="36" loading="lazy" src={c.avatar} width="36" />
+                      </a>
+                    ))}
+                  </div>
+                )
+              }
+            </div>
+            <div class="kp-oss-links">
+              <a href={repo} rel="noopener noreferrer" target="_blank"><span>Source code</span><span class="kp-oss-meta">{stats ? `★ ${formatStars(stats.stars)}` : "GitHub"}</span></a>
+              <a href={`${repo}/issues`} rel="noopener noreferrer" target="_blank"><span>Issues</span><span class="kp-oss-meta">GitHub</span></a>
+              <a href="/docs/community/contributing"><span>Contributing guide</span><span class="kp-oss-meta">Docs</span></a>
+              <a href="/changelog"><span>Changelog</span><span class="kp-oss-meta">Releases</span></a>
+            </div>
+          </div>
+        </section>
+
+        <section class="kp-block kp-end">
+          <p class="kp-end-line">Ship API keys you'd trust in production, this afternoon.</p>
+          <div class="kp-end-stats kp-mono">
+            {stats?.weeklyDownloads != null && <span>{formatCount(stats.weeklyDownloads)} / week</span>}
+            {stats && <span>★ {formatStars(stats.stars)} stars</span>}
+            <span>MIT licensed</span><span>1 dependency</span>
+          </div>
+          <div class="kp-ctas kp-ctas-center">
+            <a class="kp-btn kp-btn-solid" href="/docs/getting-started/quick-start">Get Started</a>
+            <a class="kp-btn kp-btn-ghost" href="/docs">
+              Read the docs
+              <i aria-hidden="true" class="kp-cross kp-cross-tl"></i>
+              <i aria-hidden="true" class="kp-cross kp-cross-br"></i>
+            </a>
+          </div>
+        </section>
+      </div>
+    </div>
+  </div>
+  <p aria-live="polite" class="kp-sr" data-copy-status></p>
+  <SiteFooter slot="footer" />
+</PageLayout>
+
+<style is:global>
+  /* The landing page draws its own top bar; hide the docs header here only. */
+  body:has([data-kp-landing]) > header {
+    display: none !important;
+  }
+</style>
+
+<style>
+  /* Aliases for the site tokens in theme.css, so light and dark follow the docs. */
+  .kp {
+    --kp-bg: var(--blume-background);
+    --kp-fg: var(--blume-foreground);
+    --kp-dim: var(--blume-muted-foreground);
+    --kp-line: var(--blume-border);
+    --kp-panel: var(--blume-code-background);
+    background: var(--kp-bg);
+    color: var(--kp-fg);
+    font-family: var(--blume-font-body);
+    min-height: 100vh;
+  }
+  .kp-mono,
+  .kp-label-line,
+  .kp-num,
+  .kp-chip,
+  .kp-kind,
+  .kp-install-tabs button,
+  .kp-code-side button,
+  .kp-code-file {
+    font-family: var(--blume-font-mono);
+  }
+  .kp-mono {
+    font-size: 0.72rem;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    color: var(--kp-dim);
+  }
+
+  /* Split layout */
+  .kp-split {
+    display: grid;
+  }
+  @media (min-width: 1024px) {
+    .kp-split {
+      grid-template-columns: 40% 1fr;
+    }
+  }
+  .kp-left {
+    position: relative;
+    isolation: isolate;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    min-height: 34rem;
+    padding: 2rem 1.25rem 1.5rem;
+    border-bottom: 1px solid var(--kp-line);
+  }
+  @media (min-width: 1024px) {
+    .kp-left {
+      position: sticky;
+      top: 3.5rem;
+      height: calc(100vh - 3.5rem);
+      padding: 2.5rem;
+      border-bottom: 0;
+      border-right: 1px solid var(--kp-line);
+    }
+  }
+  .kp-scan {
+    position: absolute;
+    inset: 0;
+    z-index: -2;
+    background: repeating-linear-gradient(90deg, var(--kp-line-soft) 0 1px, transparent 1px 7px);
+    mask-image: radial-gradient(ellipse 55% 50% at 60% 45%, #000 0%, transparent 70%);
+  }
+  .kp-left :global(.kp-key) {
+    position: absolute;
+    z-index: -1;
+    top: 14%;
+    left: 8%;
+    width: 78%;
+    max-width: 30rem;
+    color: var(--kp-faint);
+    opacity: 0.55;
+    transform: rotate(-8deg);
+    animation: kp-float 9s ease-in-out infinite;
+  }
+  @keyframes kp-float {
+    50% {
+      transform: rotate(-6deg) translateY(-6px);
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .kp-left :global(.kp-key) {
+      animation: none;
+    }
+  }
+  .kp-left-inner {
+    margin-top: auto;
+    margin-bottom: auto;
+    padding-top: 9rem;
+  }
+  .kp-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.6rem;
+    padding: 0.35rem 0.85rem 0.35rem 0.35rem;
+    border-radius: 999px;
+    background: color-mix(in oklch, var(--kp-panel) 85%, transparent);
+    border: 1px solid var(--kp-line);
+    backdrop-filter: blur(6px);
+    font-size: 0.85rem;
+    color: var(--kp-fg);
+  }
+  .kp-pill-tag {
+    padding: 0.1rem 0.5rem;
+    border-radius: 999px;
+    background: var(--kp-fg);
+    color: var(--kp-bg);
+    font-size: 0.7rem;
+    font-weight: 500;
+  }
+  .kp-h1 {
+    margin-top: 1.5rem;
+    font-family: var(--blume-font-body);
+    font-weight: 400;
+    font-size: clamp(2.1rem, 3.3vw, 3rem);
+    line-height: 1.15;
+    letter-spacing: -0.025em;
+    color: var(--kp-fg);
+    max-width: 15ch;
+  }
+  .kp-ctas {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.9rem;
+    margin-top: 2rem;
+  }
+  .kp-ctas-center {
+    justify-content: center;
+  }
+  .kp-btn {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+    height: 2.75rem;
+    padding-inline: 1.6rem;
+    font-family: var(--blume-font-body);
+    font-size: 0.95rem;
+    font-weight: 500;
+    transition: opacity 150ms, background-color 150ms;
+  }
+  .kp-btn-solid {
+    background: var(--kp-fg);
+    color: var(--kp-bg);
+  }
+  .kp-btn-solid:hover {
+    opacity: 0.85;
+  }
+  .kp-btn-ghost {
+    color: var(--kp-fg);
+    border: 1px solid var(--kp-line);
+  }
+  .kp-btn-ghost:hover {
+    background: var(--kp-panel);
+  }
+  .kp-cross {
+    position: absolute;
+    width: 9px;
+    height: 9px;
+    pointer-events: none;
+  }
+  .kp-cross::before,
+  .kp-cross::after {
+    content: "";
+    position: absolute;
+    background: var(--kp-faint);
+  }
+  .kp-cross::before {
+    left: 4px;
+    top: 0;
+    width: 1px;
+    height: 9px;
+  }
+  .kp-cross::after {
+    top: 4px;
+    left: 0;
+    width: 9px;
+    height: 1px;
+  }
+  .kp-cross-tl {
+    top: -5px;
+    left: -5px;
+  }
+  .kp-cross-br {
+    bottom: -5px;
+    right: -5px;
+  }
+  .kp-left-foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-top: 3rem;
+    font-family: var(--blume-font-mono);
+    font-size: 0.8rem;
+    color: var(--kp-dim);
+  }
+  .kp-left-foot nav {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.4rem 0.75rem;
+  }
+  .kp-left-foot a:hover {
+    color: var(--kp-fg);
+  }
+  .kp-left-foot span {
+    color: var(--kp-faint);
+  }
+  .kp-foot-mit {
+    letter-spacing: 0.14em;
+  }
+
+  /* Right column */
+  .kp-right {
+    min-width: 0;
+    padding: 0 1.25rem 4rem;
+  }
+  @media (min-width: 640px) {
+    .kp-right {
+      padding-inline: 2.75rem;
+    }
+  }
+  .kp-block {
+    padding-top: 4rem;
+  }
+  .kp-label-line {
+    display: flex;
+    align-items: center;
+    gap: 1rem;
+    font-size: 1.05rem;
+    font-weight: 400;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: var(--kp-fg);
+  }
+  .kp-label-line::after,
+  .kp-rule {
+    content: "";
+    flex: 1;
+    height: 1px;
+    background: var(--kp-line);
+  }
+  .kp-label-big {
+    font-family: var(--blume-font-body);
+    font-size: 1.45rem;
+    letter-spacing: -0.01em;
+    text-transform: none;
+  }
+  .kp-lead {
+    margin-top: 1.75rem;
+    max-width: 46rem;
+    font-size: 1.15rem;
+    line-height: 1.7;
+    color: var(--kp-dim);
+  }
+  .kp-lead b {
+    font-weight: 500;
+    color: var(--kp-fg);
+  }
+  .kp-sub {
+    max-width: 44rem;
+    font-size: 1rem;
+    line-height: 1.65;
+    color: var(--kp-dim);
+  }
+
+  .kp-install {
+    margin-top: 2.25rem;
+    border: 1px solid var(--kp-line);
+    background: var(--kp-panel);
+  }
+  .kp-install-tabs {
+    display: flex;
+    gap: 0.25rem;
+    padding-inline: 0.75rem;
+    border-bottom: 1px solid var(--kp-line);
+    overflow-x: auto;
+  }
+  .kp-install-tabs button {
+    position: relative;
+    padding: 0.85rem 0.75rem;
+    font-size: 0.8rem;
+    color: var(--kp-faint);
+    white-space: nowrap;
+    transition: color 150ms;
+  }
+  .kp-install-tabs button:hover,
+  .kp-install-tabs button[aria-selected="true"] {
+    color: var(--kp-fg);
+  }
+  .kp-install-tabs button[aria-selected="true"]::after {
+    content: "";
+    position: absolute;
+    left: 0.75rem;
+    right: 0.75rem;
+    bottom: -1px;
+    height: 2px;
+    background: var(--kp-fg);
+  }
+  .kp-install-row {
+    display: flex;
+    align-items: center;
+    gap: 1rem;
+    padding: 1.15rem 1.25rem;
+  }
+  .kp-install-row code {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-family: var(--blume-font-mono);
+    font-size: 0.95rem;
+    color: var(--kp-fg);
+  }
+  .kp-pm {
+    color: oklch(0.72 0.16 300);
+  }
+  .kp-copy {
+    flex-shrink: 0;
+    padding: 0.3rem;
+    color: var(--kp-dim);
+    transition: color 150ms;
+  }
+  .kp-copy:hover {
+    color: var(--kp-fg);
+  }
+  .kp-copy .kp-i-check,
+  .kp-copy[data-copied] .kp-i-copy {
+    display: none;
+  }
+  .kp-copy[data-copied] .kp-i-check {
+    display: block;
+    color: var(--kp-fg);
+  }
+
+  .kp-marquee-head {
+    display: flex;
+    align-items: center;
+    gap: 1rem;
+    margin-top: 2.5rem;
+  }
+  .kp-marquee {
+    margin-top: 1rem;
+    overflow: hidden;
+    mask-image: linear-gradient(90deg, transparent, #000 8%, #000 92%, transparent);
+  }
+  .kp-marquee-track {
+    display: flex;
+    gap: 2.75rem;
+    width: max-content;
+    animation: kp-marquee 38s linear infinite;
+  }
+  .kp-marquee-track span {
+    font-size: 1.15rem;
+    font-weight: 500;
+    letter-spacing: -0.01em;
+    color: var(--kp-faint);
+    white-space: nowrap;
+  }
+  @keyframes kp-marquee {
+    to {
+      transform: translateX(-50%);
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .kp-marquee-track {
+      animation: none;
+      flex-wrap: wrap;
+      width: auto;
+    }
+  }
+
+  /* Feature grid with crosshairs at the joins */
+  .kp-grid {
+    position: relative;
+    margin-top: 2rem;
+    display: grid;
+    border-top: 1px solid var(--kp-line);
+    border-left: 1px solid var(--kp-line);
+  }
+  @media (min-width: 720px) {
+    .kp-grid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+  @media (min-width: 1280px) {
+    .kp-grid {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+  }
+  .kp-cell {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    padding: 1.5rem 1.6rem 1.6rem;
+    border-right: 1px solid var(--kp-line);
+    border-bottom: 1px solid var(--kp-line);
+    transition: background-color 200ms;
+  }
+  .kp-cell:hover {
+    background: var(--kp-panel);
+  }
+  .kp-cell::after {
+    content: "+";
+    position: absolute;
+    right: -0.3rem;
+    bottom: -0.68rem;
+    font-family: var(--blume-font-mono);
+    font-size: 0.8rem;
+    line-height: 1;
+    padding-block: 0.15rem;
+    color: var(--kp-faint);
+    z-index: 1;
+  }
+  .kp-num {
+    font-size: 0.75rem;
+    color: var(--kp-faint);
+  }
+  .kp-cell h3 {
+    margin-top: 0.6rem;
+    font-family: var(--blume-font-body);
+    font-size: 1rem;
+    font-weight: 500;
+    letter-spacing: -0.01em;
+    color: var(--kp-fg);
+  }
+  .kp-cell p {
+    margin-top: 0.55rem;
+    font-size: 0.95rem;
+    line-height: 1.6;
+    color: var(--kp-dim);
+  }
+  .kp-chips {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.4rem;
+    margin-top: auto;
+    padding-top: 1.4rem;
+  }
+  .kp-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    padding: 0.25rem 0.5rem;
+    border: 1px dashed var(--kp-line);
+    font-size: 0.7rem;
+    color: var(--kp-dim);
+    white-space: nowrap;
+  }
+  .kp-arrow {
+    font-family: var(--blume-font-mono);
+    font-size: 0.75rem;
+    color: var(--kp-faint);
+  }
+  .kp-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+  }
+  .kp-dot-ok {
+    background: oklch(0.72 0.17 150);
+  }
+  .kp-dot-bad {
+    background: oklch(0.65 0.2 27);
+  }
+  .kp-dot-warn {
+    background: oklch(0.8 0.15 85);
+  }
+
+  /* Code window with side tabs */
+  .kp-code {
+    margin-top: 1.5rem;
+    display: grid;
+    border: 1px solid var(--kp-line);
+  }
+  @media (min-width: 1280px) {
+    .kp-code {
+      grid-template-columns: minmax(0, 1fr) 15rem;
+    }
+  }
+  .kp-code-main {
+    min-width: 0;
+    background: var(--kp-panel);
+  }
+  .kp-code-file {
+    padding: 0.85rem 1.25rem;
+    font-size: 0.8rem;
+    color: var(--kp-dim);
+    border-bottom: 1px solid var(--kp-line-soft);
+  }
+  .kp-code-body :global(.prose) {
+    counter-reset: kp-line;
+  }
+  .kp-code-body :global(pre) {
+    margin: 0 !important;
+    padding: 1rem 1.25rem 1.25rem !important;
+    border: 0 !important;
+    border-radius: 0 !important;
+    background: transparent !important;
+    font-size: 13px;
+    line-height: 1.75;
+  }
+  .kp-code-body :global(pre)::before {
+    display: none !important;
+  }
+  .kp-code-body :global(.line)::before {
+    counter-increment: kp-line;
+    content: counter(kp-line);
+    display: inline-block;
+    width: 1.75rem;
+    margin-right: 1rem;
+    text-align: right;
+    color: var(--kp-faint);
+  }
+  .kp-code-side {
+    display: flex;
+    flex-direction: column;
+    border-top: 1px solid var(--kp-line);
+  }
+  @media (min-width: 1280px) {
+    .kp-code-side {
+      border-top: 0;
+      border-left: 1px solid var(--kp-line);
+    }
+  }
+  .kp-code-side [role="tablist"] {
+    display: flex;
+    flex-wrap: wrap;
+  }
+  @media (min-width: 1280px) {
+    .kp-code-side [role="tablist"] {
+      flex-direction: column;
+    }
+  }
+  .kp-code-side button {
+    flex: 1 1 auto;
+    padding: 1rem 1.25rem;
+    text-align: left;
+    font-size: 0.75rem;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    color: var(--kp-faint);
+    border-bottom: 1px solid var(--kp-line);
+    transition: color 150ms, background-color 150ms;
+  }
+  .kp-code-side button:hover {
+    color: var(--kp-fg);
+  }
+  .kp-code-side button[aria-selected="true"] {
+    color: var(--kp-fg);
+    background: var(--kp-panel);
+    box-shadow: inset -2px 0 0 var(--kp-fg);
+  }
+  .kp-code-note {
+    margin-top: auto;
+    padding: 1.25rem;
+    font-size: 0.92rem;
+    line-height: 1.6;
+    color: var(--kp-dim);
+  }
+
+  /* Storage strip */
+  .kp-strip-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0.85rem 1rem;
+    border: 1px dashed var(--kp-line);
+    background: var(--kp-panel);
+  }
+  .kp-strip-head .kp-mono:first-child {
+    color: var(--kp-fg);
+  }
+  .kp-link:hover {
+    color: var(--kp-fg);
+  }
+  .kp-adapters {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.6rem;
+    margin-top: 1rem;
+  }
+  .kp-adapters a {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 0.7rem;
+    padding: 0.7rem 1rem;
+    border: 1px solid var(--kp-line);
+    font-size: 0.95rem;
+    color: var(--kp-fg);
+    transition: background-color 150ms, border-color 150ms;
+  }
+  .kp-adapters a:hover {
+    background: var(--kp-panel);
+    border-color: var(--kp-faint);
+  }
+  .kp-kind {
+    font-size: 0.62rem;
+    letter-spacing: 0.14em;
+    color: var(--kp-faint);
+  }
+
+  /* Ending */
+  .kp-end {
+    padding-top: 7rem;
+    padding-bottom: 2rem;
+    text-align: center;
+  }
+  .kp-end-line {
+    font-size: clamp(1.35rem, 2.2vw, 1.75rem);
+    letter-spacing: -0.02em;
+    color: var(--kp-fg);
+  }
+  .kp-end-stats {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 1.75rem;
+    margin-top: 1.25rem;
+  }
+  .kp-end .kp-ctas {
+    margin-top: 2rem;
+  }
+
+  /* Hero GitHub button */
+  .kp-star {
+    display: inline-block;
+    transition: transform 500ms cubic-bezier(0.2, 0.7, 0.2, 1);
+  }
+  .kp-btn-ghost:hover .kp-star {
+    transform: rotate(144deg) scale(1.15);
+  }
+  .kp-btn-count {
+    padding-left: 0.6rem;
+    border-left: 1px solid var(--kp-line);
+    font-family: var(--blume-font-mono);
+    font-size: 0.8rem;
+    color: var(--kp-dim);
+  }
+  .kp-btn-ghost .kp-cross {
+    transition: transform 220ms cubic-bezier(0.2, 0.7, 0.2, 1);
+  }
+  .kp-btn-ghost:hover .kp-cross-tl {
+    transform: translate(-3px, -3px);
+  }
+  .kp-btn-ghost:hover .kp-cross-br {
+    transform: translate(3px, 3px);
+  }
+  .kp-btn-solid::after {
+    content: "→";
+    margin-left: -0.2rem;
+    width: 0;
+    opacity: 0;
+    overflow: hidden;
+    transition: width 200ms, opacity 200ms, margin 200ms;
+  }
+  .kp-btn-solid:hover::after {
+    width: 1rem;
+    margin-left: 0.15rem;
+    opacity: 1;
+  }
+
+  /* Spotlight that follows the pointer across feature cells */
+  .kp-cell::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    opacity: 0;
+    background: radial-gradient(240px circle at var(--mx, 50%) var(--my, 50%), color-mix(in oklch, var(--kp-fg) 7%, transparent), transparent 70%);
+    transition: opacity 250ms;
+  }
+  .kp-cell:hover::before {
+    opacity: 1;
+  }
+  .kp-cell:hover .kp-chip {
+    border-style: solid;
+    color: var(--kp-fg);
+  }
+  .kp-chip {
+    transition: color 200ms, border-color 200ms;
+  }
+  .kp-marquee:hover .kp-marquee-track {
+    animation-play-state: paused;
+  }
+  .kp-marquee-track span {
+    transition: color 200ms;
+  }
+  .kp-marquee-track span:hover {
+    color: var(--kp-fg);
+  }
+  .kp-code-body:not([hidden]),
+  .kp-install-row:not([hidden]) {
+    animation: kp-fade 260ms ease-out;
+  }
+  @keyframes kp-fade {
+    from {
+      opacity: 0;
+      transform: translateY(3px);
+    }
+  }
+  .kp-adapters a {
+    position: relative;
+  }
+  .kp-adapters a::after {
+    content: "→";
+    font-family: var(--blume-font-mono);
+    font-size: 0.8rem;
+    color: var(--kp-faint);
+    transition: transform 200ms, color 200ms;
+  }
+  .kp-adapters a:hover::after {
+    transform: translateX(3px);
+    color: var(--kp-fg);
+  }
+
+  /* Open source */
+  .kp-oss {
+    display: grid;
+    gap: 2rem;
+    margin-top: 2rem;
+  }
+  @media (min-width: 1100px) {
+    .kp-oss {
+      grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
+      align-items: start;
+    }
+  }
+  .kp-avatars {
+    display: flex;
+    flex-wrap: wrap;
+    margin-top: 1.5rem;
+    padding-left: 0.5rem;
+  }
+  .kp-avatars a {
+    margin-left: -0.5rem;
+    border: 2px solid var(--kp-bg);
+    border-radius: 999px;
+    transition: transform 200ms cubic-bezier(0.2, 0.7, 0.2, 1);
+    animation: kp-pop 400ms cubic-bezier(0.2, 0.7, 0.2, 1) both;
+    animation-delay: calc(var(--i) * 40ms);
+  }
+  .kp-avatars a:hover {
+    transform: translateY(-4px);
+    z-index: 1;
+  }
+  .kp-avatars img {
+    display: block;
+    width: 36px;
+    height: 36px;
+    border-radius: 999px;
+    filter: grayscale(1);
+    transition: filter 200ms;
+  }
+  .kp-avatars a:hover img {
+    filter: none;
+  }
+  @keyframes kp-pop {
+    from {
+      opacity: 0;
+      transform: scale(0.8);
+    }
+  }
+  .kp-oss-links {
+    display: grid;
+    border-top: 1px solid var(--kp-line);
+  }
+  .kp-oss-links a {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 1rem;
+    padding: 0.95rem 0.25rem;
+    border-bottom: 1px solid var(--kp-line);
+    font-size: 0.98rem;
+    transition: padding 200ms, background-color 200ms;
+  }
+  .kp-oss-links a:hover {
+    padding-inline: 0.75rem;
+    background: var(--kp-panel);
+  }
+  .kp-oss-meta {
+    font-family: var(--blume-font-mono);
+    font-size: 0.72rem;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    color: var(--kp-faint);
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .kp-avatars a,
+    .kp-code-body:not([hidden]),
+    .kp-install-row:not([hidden]) {
+      animation: none;
+    }
+  }
+
+  .kp-sr {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+</style>
+
+<script>
+  for (const group of document.querySelectorAll<HTMLElement>("[data-tabs]")) {
+    const tabs = [...group.querySelectorAll<HTMLButtonElement>("[data-tab]")];
+    const panels = [...group.querySelectorAll<HTMLElement>("[data-panel]")];
+    const fileEl = group.querySelector<HTMLElement>("div[data-file]");
+    const noteEl = group.querySelector<HTMLElement>("p[data-note]");
+    const select = (tab: HTMLButtonElement) => {
+      for (const other of tabs) {
+        other.setAttribute("aria-selected", String(other === tab));
+        other.tabIndex = other === tab ? 0 : -1;
+      }
+      for (const panel of panels) panel.hidden = panel.dataset.panel !== tab.dataset.tab;
+      if (fileEl && tab.dataset.file) fileEl.textContent = tab.dataset.file;
+      if (noteEl && tab.dataset.note) noteEl.textContent = tab.dataset.note;
+    };
+    tabs.forEach((tab, index) => {
+      tab.tabIndex = index === 0 ? 0 : -1;
+      tab.addEventListener("click", () => select(tab));
+      tab.addEventListener("keydown", (event) => {
+        const forward = event.key === "ArrowRight" || event.key === "ArrowDown";
+        const back = event.key === "ArrowLeft" || event.key === "ArrowUp";
+        if (!(forward || back)) return;
+        event.preventDefault();
+        const next = tabs[(index + (forward ? 1 : -1) + tabs.length) % tabs.length];
+        if (next) {
+          select(next);
+          next.focus();
+        }
+      });
+    });
+  }
+
+  for (const cell of document.querySelectorAll<HTMLElement>(".kp-cell")) {
+    cell.addEventListener("pointermove", (event) => {
+      const box = cell.getBoundingClientRect();
+      cell.style.setProperty("--mx", `${event.clientX - box.left}px`);
+      cell.style.setProperty("--my", `${event.clientY - box.top}px`);
+    });
+  }
+
+  const status = document.querySelector<HTMLElement>("[data-copy-status]");
+  const announce = (message: string) => {
+    if (status) status.textContent = message;
+  };
+
+  for (const button of document.querySelectorAll<HTMLButtonElement>("[data-copy]")) {
+    button.addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText(button.dataset.copy ?? "");
+        button.dataset.copied = "";
+        announce("Copied to clipboard");
+        setTimeout(() => delete button.dataset.copied, 1600);
+      } catch {
+        button.title = "Copy failed";
+        announce("Copy failed");
+      }
+    });
+  }
+</script>

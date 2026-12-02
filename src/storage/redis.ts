@@ -7,10 +7,19 @@ import type {
 	AuditLogStats,
 } from "../types/audit-log-types";
 import type { Storage } from "../types/storage-types";
-import { DEFAULT_QUERY_LIMIT, calculateLogStats } from "./utils";
+import {
+	calculateLogStats,
+	DEFAULT_QUERY_LIMIT,
+	hasAuditLogFilter,
+	matchesAuditLogQuery,
+	toStoredTimestamp,
+	withLowercaseTags,
+} from "./utils";
 
 function isValidApiKeyRecord(data: unknown): data is ApiKeyRecord {
-	if (typeof data !== "object" || data === null) return false;
+	if (typeof data !== "object" || data === null) {
+		return false;
+	}
 	const record = data as Record<string, unknown>;
 	return (
 		typeof record.id === "string" &&
@@ -20,7 +29,9 @@ function isValidApiKeyRecord(data: unknown): data is ApiKeyRecord {
 }
 
 function isValidAuditLog(data: unknown): data is AuditLog {
-	if (typeof data !== "object" || data === null) return false;
+	if (typeof data !== "object" || data === null) {
+		return false;
+	}
 	const log = data as Record<string, unknown>;
 	return (
 		typeof log.id === "string" &&
@@ -34,7 +45,7 @@ function isValidAuditLog(data: unknown): data is AuditLog {
 async function execPipeline(
 	pipeline: ChainableCommander,
 	operation: string
-): Promise<Array<[Error | null, unknown]>> {
+): Promise<[Error | null, unknown][]> {
 	const results = await pipeline.exec();
 	if (!results) {
 		throw new Error(`Redis pipeline returned null for ${operation}`);
@@ -50,6 +61,25 @@ async function execPipeline(
 	}
 	return results;
 }
+
+const MAX_UPDATE_ATTEMPTS = 5;
+/** Deletes KEYS[1] only if its record's ownerId is ARGV[1]; returns the deleted JSON. */
+const DELETE_IF_OWNER_SCRIPT = `
+local stored = redis.call("GET", KEYS[1])
+if not stored then return false end
+local ok, record = pcall(cjson.decode, stored)
+if not ok or type(record) ~= "table" or record.ownerId ~= ARGV[1] then return false end
+redis.call("DEL", KEYS[1])
+return stored`;
+
+/** How many id filters (key, owner, action) a log query sets. */
+function filterCount(query: AuditLogQuery): number {
+	return [query.keyId, query.ownerId, query.action].filter(
+		(value) => value !== undefined
+	).length;
+}
+/** Writes ARGV[2] only if the key still holds ARGV[1]. */
+const COMPARE_AND_SET_SCRIPT = `if redis.call("GET", KEYS[1]) == ARGV[1] then redis.call("SET", KEYS[1], ARGV[2], "KEEPTTL") return 1 end return 0`;
 
 function parseRecord(data: string): ApiKeyRecord | null {
 	try {
@@ -114,14 +144,29 @@ export class RedisStore implements Storage {
 		return `${this.prefix}logs:all`;
 	}
 
-	async save(record: ApiKeyRecord): Promise<void> {
-		if (await this.findById(record.id)) {
+	async save(input: ApiKeyRecord): Promise<void> {
+		const record = withLowercaseTags(input);
+		// Claim the id and then the hash with SET NX, each a single-key atomic
+		// step, so two concurrent saves can't both take the same id or hash.
+		const claimedId = await this.redis.set(
+			this.key(record.id),
+			JSON.stringify(record),
+			"NX"
+		);
+		if (claimedId !== "OK") {
 			throw new Error(`API key with id ${record.id} already exists`);
+		}
+		const claimedHash = await this.redis.set(
+			this.hashKey(record.keyHash),
+			record.id,
+			"NX"
+		);
+		if (claimedHash !== "OK") {
+			await this.redis.del(this.key(record.id));
+			throw new Error("API key hash collision detected");
 		}
 
 		const pipeline = this.redis.pipeline();
-		pipeline.set(this.key(record.id), JSON.stringify(record));
-		pipeline.set(this.hashKey(record.keyHash), record.id);
 		pipeline.sadd(this.ownerKey(record.ownerId), record.id);
 
 		if (record.tags?.length) {
@@ -145,7 +190,9 @@ export class RedisStore implements Storage {
 
 	async findByOwner(ownerId: string): Promise<ApiKeyRecord[]> {
 		const ids = await this.redis.smembers(this.ownerKey(ownerId));
-		if (!ids.length) return [];
+		if (!ids.length) {
+			return [];
+		}
 
 		const pipeline = this.redis.pipeline();
 		for (const id of ids) {
@@ -157,7 +204,10 @@ export class RedisStore implements Storage {
 		for (const result of results) {
 			if (result[1]) {
 				const record = parseRecord(result[1] as string);
-				if (record) records.push(record);
+				// Trust the stored owner over the index, which a race can leave stale.
+				if (record?.ownerId === ownerId) {
+					records.push(record);
+				}
 			}
 		}
 		return records;
@@ -165,7 +215,9 @@ export class RedisStore implements Storage {
 
 	async findByTags(tags: string[], ownerId?: string): Promise<ApiKeyRecord[]> {
 		const tagKeys = tags.map((t) => this.tagKey(t.toLowerCase()));
-		if (!tagKeys.length) return [];
+		if (!tagKeys.length) {
+			return [];
+		}
 
 		let tagIds =
 			tagKeys.length === 1 && tagKeys[0]
@@ -177,7 +229,9 @@ export class RedisStore implements Storage {
 			tagIds = tagIds.filter((id) => ownerIds.includes(id));
 		}
 
-		if (!tagIds.length) return [];
+		if (!tagIds.length) {
+			return [];
+		}
 
 		const pipeline = this.redis.pipeline();
 		for (const id of tagIds) {
@@ -185,17 +239,31 @@ export class RedisStore implements Storage {
 		}
 		const results = await execPipeline(pipeline, "findByTags");
 
+		// Tag indexes are updated after the record, so a race can leave a stale
+		// entry; trust only records whose stored tags still match.
+		const wanted = new Set(tags.map((t) => t.toLowerCase()));
 		const records: ApiKeyRecord[] = [];
 		for (const result of results) {
 			if (result[1]) {
 				const record = parseRecord(result[1] as string);
-				if (record) records.push(record);
+				const matchesOwner =
+					ownerId === undefined || record?.ownerId === ownerId;
+				if (
+					matchesOwner &&
+					// Stored data may be malformed; skip it rather than throw.
+					Array.isArray(record?.tags) &&
+					record.tags.some(
+						(tag) => typeof tag === "string" && wanted.has(tag.toLowerCase())
+					)
+				) {
+					records.push(record);
+				}
 			}
 		}
 		return records;
 	}
 
-	async findByTag(tag: string, ownerId?: string): Promise<ApiKeyRecord[]> {
+	findByTag(tag: string, ownerId?: string): Promise<ApiKeyRecord[]> {
 		return this.findByTags([tag], ownerId);
 	}
 
@@ -203,38 +271,97 @@ export class RedisStore implements Storage {
 		id: string,
 		fields: Partial<ApiKeyMutableFields>
 	): Promise<void> {
-		const record = await this.findById(id);
-		if (!record) throw new Error(`API key with id ${id} not found`);
+		// Compare-and-set, so a write based on a stale read (such as a background
+		// lastUsedAt update) cannot undo a concurrent revoke.
+		for (let attempt = 0; attempt < MAX_UPDATE_ATTEMPTS; attempt++) {
+			const stored = await this.redis.get(this.key(id));
+			const record = stored ? parseRecord(stored) : null;
+			if (!(stored && record)) {
+				throw new Error(`API key with id ${id} not found`);
+			}
 
-		const oldTags = record.tags ?? [];
-		Object.assign(record, fields);
-		const newTags = record.tags ?? [];
-
-		const pipeline = this.redis.pipeline();
-		pipeline.set(this.key(id), JSON.stringify(record));
-
-		if (fields.revokedAt) {
-			pipeline.del(this.hashKey(record.keyHash));
+			const before = { ownerId: record.ownerId, tags: record.tags ?? [] };
+			Object.assign(record, withLowercaseTags(fields));
+			const written = await this.redis.eval(
+				COMPARE_AND_SET_SCRIPT,
+				1,
+				this.key(id),
+				stored,
+				JSON.stringify(record)
+			);
+			if (written === 1) {
+				await this.updateIndexes(record, fields, before);
+				return;
+			}
 		}
+		throw new Error(`API key ${id} kept changing during update; try again`);
+	}
 
+	private async updateIndexes(
+		record: ApiKeyRecord,
+		fields: Partial<ApiKeyMutableFields>,
+		before: { ownerId: string; tags: string[] }
+	): Promise<void> {
+		// The hash index stays after a revoke, so verify reports REVOKED as on
+		// every other store; setTtl expires it together with the record.
+		const pipeline = this.redis.pipeline();
+		if (fields.ownerId !== undefined) {
+			// Always (re)add, so repeating an owner update repairs an index write
+			// that failed after the record changed.
+			pipeline.sadd(this.ownerKey(record.ownerId), record.id);
+			if (fields.ownerId !== before.ownerId) {
+				pipeline.srem(this.ownerKey(before.ownerId), record.id);
+			}
+		}
 		if (fields.tags !== undefined) {
-			const oldTagsSet = new Set(oldTags.map((t) => t.toLowerCase()));
-			const newTagsSet = new Set(newTags.map((t) => t.toLowerCase()));
-
+			const oldTagsSet = new Set(before.tags.map((t) => t.toLowerCase()));
+			const newTagsSet = new Set(
+				(record.tags ?? []).map((t) => t.toLowerCase())
+			);
 			for (const tag of oldTagsSet) {
-				if (!newTagsSet.has(tag)) pipeline.srem(this.tagKey(tag), id);
+				if (!newTagsSet.has(tag)) {
+					pipeline.srem(this.tagKey(tag), record.id);
+				}
 			}
 			for (const tag of newTagsSet) {
-				if (!oldTagsSet.has(tag)) pipeline.sadd(this.tagKey(tag), id);
+				if (!oldTagsSet.has(tag)) {
+					pipeline.sadd(this.tagKey(tag), record.id);
+				}
 			}
 		}
+		if (pipeline.length > 0) {
+			await execPipeline(pipeline, "update");
+			await this.repairIndexes(record.id);
+		}
+	}
 
+	/**
+	 * Re-adds the stored record to its owner and tag indexes. Concurrent
+	 * updates write the record before their index changes, so a slower update
+	 * can remove the key from an index the newest record needs (A to B racing
+	 * B to A). Every update ends by reading the record back and re-adding it,
+	 * so the last update to touch the indexes leaves the current owner and
+	 * tags indexed. Extra entries are harmless: reads check the stored record.
+	 * Single-key commands only, so it also works where keys span hash slots.
+	 */
+	private async repairIndexes(id: string): Promise<void> {
+		const current = await this.findById(id);
+		if (!current) {
+			return;
+		}
+		const pipeline = this.redis.pipeline();
+		pipeline.sadd(this.ownerKey(current.ownerId), id);
+		for (const tag of current.tags ?? []) {
+			pipeline.sadd(this.tagKey(tag.toLowerCase()), id);
+		}
 		await execPipeline(pipeline, "update");
 	}
 
 	async delete(id: string): Promise<void> {
 		const record = await this.findById(id);
-		if (!record) return;
+		if (!record) {
+			return;
+		}
 
 		const pipeline = this.redis.pipeline();
 		pipeline.del(this.key(id));
@@ -252,41 +379,43 @@ export class RedisStore implements Storage {
 
 	async deleteByOwner(ownerId: string): Promise<void> {
 		const ids = await this.redis.smembers(this.ownerKey(ownerId));
-		if (!ids.length) return;
+		if (!ids.length) {
+			return;
+		}
 
-		const pipeline = this.redis.pipeline();
+		// Each delete checks the stored owner atomically, so a key moved to
+		// another owner after the index was read is kept.
+		const deletes = this.redis.pipeline();
 		for (const id of ids) {
-			pipeline.get(this.key(id));
+			deletes.eval(DELETE_IF_OWNER_SCRIPT, 1, this.key(id), ownerId);
 		}
-		const recordResults = await execPipeline(pipeline, "deleteByOwner:fetch");
+		const results = await execPipeline(deletes, "deleteByOwner:delete");
 
-		const deletePipeline = this.redis.pipeline();
-		for (let i = 0; i < ids.length; i++) {
-			const id = ids[i];
-			if (!id) continue;
-
-			deletePipeline.del(this.key(id));
-
-			const result = recordResults[i];
-			if (result?.[1]) {
-				const record = parseRecord(result[1] as string);
-				if (record) {
-					deletePipeline.del(this.hashKey(record.keyHash));
-					if (record.tags?.length) {
-						for (const tag of record.tags) {
-							deletePipeline.srem(this.tagKey(tag.toLowerCase()), id);
-						}
-					}
-				}
+		// Clean up indexes only for keys actually deleted; stale entries for keys
+		// that moved are left alone (lookups check the stored owner).
+		const cleanup = this.redis.pipeline();
+		results.forEach(([, deleted], index) => {
+			const id = ids[index];
+			const record = typeof deleted === "string" ? parseRecord(deleted) : null;
+			if (!(id && record)) {
+				return;
 			}
+			cleanup.del(this.hashKey(record.keyHash));
+			cleanup.srem(this.ownerKey(ownerId), id);
+			for (const tag of record.tags ?? []) {
+				cleanup.srem(this.tagKey(tag.toLowerCase()), id);
+			}
+		});
+		if (cleanup.length > 0) {
+			await execPipeline(cleanup, "deleteByOwner:cleanup");
 		}
-		deletePipeline.del(this.ownerKey(ownerId));
-		await execPipeline(deletePipeline, "deleteByOwner:delete");
 	}
 
 	async setTtl(id: string, ttlSeconds: number): Promise<void> {
 		const record = await this.findById(id);
-		if (!record) return;
+		if (!record) {
+			return;
+		}
 
 		const pipeline = this.redis.pipeline();
 		pipeline.expire(this.key(id), ttlSeconds);
@@ -311,34 +440,25 @@ export class RedisStore implements Storage {
 		const offset = query.offset ?? 0;
 		const limit = query.limit ?? DEFAULT_QUERY_LIMIT;
 
-		let indexKey: string;
-		if (query.keyId) {
-			indexKey = this.logsByKeyIndex(query.keyId);
-		} else if (query.ownerId) {
-			indexKey = this.logsByOwnerIndex(query.ownerId);
-		} else if (query.action) {
-			indexKey = this.logsByActionIndex(query.action);
-		} else {
-			indexKey = this.allLogsIndex();
+		const { indexKey, minScore, maxScore } = this.logRange(query);
+		// One index can only page by itself; with more filters, page after
+		// filtering or results go missing.
+		const pageAfterFilter = filterCount(query) > 1;
+
+		const logIds = pageAfterFilter
+			? await this.redis.zrevrangebyscore(indexKey, maxScore, minScore)
+			: await this.redis.zrevrangebyscore(
+					indexKey,
+					maxScore,
+					minScore,
+					"LIMIT",
+					offset,
+					limit
+				);
+
+		if (!logIds.length) {
+			return [];
 		}
-
-		const minScore = query.startDate
-			? new Date(query.startDate).getTime()
-			: "-inf";
-		const maxScore = query.endDate
-			? new Date(query.endDate).getTime()
-			: "+inf";
-
-		const logIds = await this.redis.zrevrangebyscore(
-			indexKey,
-			maxScore,
-			minScore,
-			"LIMIT",
-			offset,
-			limit
-		);
-
-		if (!logIds.length) return [];
 
 		const pipeline = this.redis.pipeline();
 		for (const id of logIds) {
@@ -350,38 +470,19 @@ export class RedisStore implements Storage {
 		for (const result of results) {
 			if (result[1]) {
 				const log = parseAuditLog(result[1] as string);
-				if (log && this.matchesQuery(log, query)) {
+				if (log && matchesAuditLogQuery(log, query)) {
 					logs.push(log);
 				}
 			}
 		}
 
-		return logs;
+		return pageAfterFilter ? logs.slice(offset, offset + limit) : logs;
 	}
 
 	async countLogs(query: AuditLogQuery): Promise<number> {
-		let indexKey: string;
-		if (query.keyId) {
-			indexKey = this.logsByKeyIndex(query.keyId);
-		} else if (query.ownerId) {
-			indexKey = this.logsByOwnerIndex(query.ownerId);
-		} else if (query.action) {
-			indexKey = this.logsByActionIndex(query.action);
-		} else {
-			indexKey = this.allLogsIndex();
-		}
+		const { indexKey, minScore, maxScore } = this.logRange(query);
 
-		const minScore = query.startDate
-			? new Date(query.startDate).getTime()
-			: "-inf";
-		const maxScore = query.endDate
-			? new Date(query.endDate).getTime()
-			: "+inf";
-
-		const hasMultipleFilters =
-			[query.keyId, query.ownerId, query.action].filter(Boolean).length > 1;
-
-		if (!hasMultipleFilters) {
+		if (filterCount(query) <= 1) {
 			return this.redis.zcount(indexKey, minScore, maxScore);
 		}
 
@@ -394,12 +495,17 @@ export class RedisStore implements Storage {
 	}
 
 	async deleteLogs(query: AuditLogQuery): Promise<number> {
+		if (!hasAuditLogFilter(query)) {
+			return 0;
+		}
 		const logs = await this.findLogs({
 			...query,
 			limit: Number.MAX_SAFE_INTEGER,
 			offset: 0,
 		});
-		if (!logs.length) return 0;
+		if (!logs.length) {
+			return 0;
+		}
 
 		const pipeline = this.redis.pipeline();
 		for (const log of logs) {
@@ -422,12 +528,26 @@ export class RedisStore implements Storage {
 		return calculateLogStats(logs);
 	}
 
-	private matchesQuery(log: AuditLog, query: AuditLogQuery): boolean {
-		if (query.keyId && log.keyId !== query.keyId) return false;
-		if (query.ownerId && log.ownerId !== query.ownerId) return false;
-		if (query.action && log.action !== query.action) return false;
-		if (query.startDate && log.timestamp < query.startDate) return false;
-		if (query.endDate && log.timestamp > query.endDate) return false;
-		return true;
+	/** The narrowest index for a query and its timestamp score range. */
+	private logRange(query: AuditLogQuery) {
+		let indexKey = this.allLogsIndex();
+		if (query.keyId !== undefined) {
+			indexKey = this.logsByKeyIndex(query.keyId);
+		} else if (query.ownerId !== undefined) {
+			indexKey = this.logsByOwnerIndex(query.ownerId);
+		} else if (query.action !== undefined) {
+			indexKey = this.logsByActionIndex(query.action);
+		}
+		return {
+			indexKey,
+			// Same normalization as the stored timestamps, so a zone-less bound
+			// means UTC whatever the server's time zone.
+			minScore: query.startDate
+				? Date.parse(toStoredTimestamp(query.startDate))
+				: "-inf",
+			maxScore: query.endDate
+				? Date.parse(toStoredTimestamp(query.endDate))
+				: "+inf",
+		};
 	}
 }

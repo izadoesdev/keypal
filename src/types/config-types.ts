@@ -1,22 +1,16 @@
-import type Redis from "ioredis";
-import { type Static, Type } from "typebox";
-import type { Cache } from "../core/cache";
+import type { Cache, RedisClient } from "../core/cache";
+import type { ApiKeyRecord } from "./api-key-types";
 import type { ActionContext } from "./audit-log-types";
-import type { Storage } from "./storage-types";
+import type { KeyLookup, Storage, VerifiableKey } from "./storage-types";
 
-export const ConfigSchema = Type.Object({
-	prefix: Type.Optional(Type.String()),
-	length: Type.Optional(Type.Number({ default: 32 })),
-	algorithm: Type.Optional(
-		Type.Union([Type.Literal("sha256"), Type.Literal("sha512")], {
-			default: "sha256",
-		})
-	),
-	alphabet: Type.Optional(Type.String()),
-	salt: Type.Optional(Type.String()),
-});
-
-export type Config = Static<typeof ConfigSchema>;
+/** The resolved key settings a manager hashes and generates with. */
+export type Config = {
+	prefix?: string;
+	length?: number;
+	algorithm?: "sha256" | "sha512";
+	alphabet?: string;
+	salt?: string;
+};
 
 /**
  * Configuration options for API key management
@@ -32,7 +26,7 @@ export type Config = Static<typeof ConfigSchema>;
  * });
  * ```
  */
-export type ConfigInput = {
+export type ConfigInput<TKey extends VerifiableKey = ApiKeyRecord> = {
 	/**
 	 * Prefix for all generated API keys (e.g., "sk_live_", "sk_test_")
 	 * @example "sk_live_"
@@ -53,7 +47,7 @@ export type ConfigInput = {
 	algorithm?: "sha256" | "sha512";
 
 	/**
-	 * Custom alphabet for key generation (default: URL-safe base64)
+	 * Custom alphabet for key generation (default: A–Z, a–z and 0–9)
 	 * @example "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
 	 */
 	alphabet?: string;
@@ -69,12 +63,17 @@ export type ConfigInput = {
 	 * - "memory": In-memory storage (default, not persistent)
 	 * - "redis": Redis storage (requires redis client)
 	 * - Custom Storage object: Use your own storage implementation
+	 * - KeyLookup (`{ findByHash, findById?, update? }`): verify keys kept in
+	 *   your own table; verify returns your rows with their type
 	 * @default "memory"
 	 */
-	storage?: Storage | "memory" | "redis";
+	storage?: Storage | KeyLookup<TKey> | "memory" | "redis";
 
 	/**
-	 * Caching strategy for verified keys
+	 * Caches which key id a key hash belongs to. verify still reads the key by
+	 * id every time, so revoking or disabling it anywhere applies at once. With
+	 * Redis storage the in-memory cache saves one round trip; other setups save
+	 * nothing. Needs `findById`.
 	 * - true: In-memory cache
 	 * - "redis": Redis cache (requires redis client)
 	 * - Custom Cache object: Use your own cache implementation
@@ -102,9 +101,9 @@ export type ConfigInput = {
 	extractBearer?: boolean;
 
 	/**
-	 * Redis client instance (required when using "redis" storage or cache)
+	 * ioredis client instance (required when using "redis" storage or cache)
 	 */
-	redis?: Redis;
+	redis?: RedisClient;
 
 	/**
 	 * TTL in seconds for revoked keys in Redis
@@ -118,6 +117,20 @@ export type ConfigInput = {
 	 * @default true
 	 */
 	autoTrackUsage?: boolean;
+
+	/**
+	 * Seconds between lastUsedAt writes for the same key by this manager (each createKeys instance keeps its own record).
+	 * Busy keys otherwise cost a storage write per request. 0 writes on every verify.
+	 * @default 60
+	 */
+	usageTrackingInterval?: number;
+
+	/**
+	 * Scopes that grant other scopes, applied by the manager's scope checks.
+	 * Use it so a broad scope keeps working after you split out a narrower one.
+	 * @example { "manage:websites": ["delete:visitor_data"] }
+	 */
+	impliedScopes?: Readonly<Record<string, readonly string[]>>;
 
 	/**
 	 * Enable audit logging for key actions

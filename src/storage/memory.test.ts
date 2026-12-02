@@ -2,6 +2,12 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { createKeys } from "../manager";
 import type { ApiKeyRecord } from "../types/api-key-types";
 import { MemoryStore } from "./memory";
+import {
+	EXPECTED_AUDIT_LOG_RESULTS,
+	EXPECTED_UPDATE_RESULTS,
+	runAuditLogQueries,
+	runUpdateChecks,
+} from "./store-contract";
 
 describe("MemoryStore", () => {
 	let store: MemoryStore;
@@ -14,6 +20,19 @@ describe("MemoryStore", () => {
 			length: 32,
 			algorithm: "sha256",
 			storage: store,
+		});
+	});
+
+	it("lists keys created without an owner under the empty owner", async () => {
+		const { record } = await keys.create({});
+		expect((await keys.list("")).map((k) => k.id)).toEqual([record.id]);
+		await store.delete(record.id);
+		expect(await keys.list("")).toEqual([]);
+	});
+
+	describe("update contract", () => {
+		it("updates like every store", async () => {
+			expect(await runUpdateChecks(store)).toEqual(EXPECTED_UPDATE_RESULTS);
 		});
 	});
 
@@ -117,9 +136,7 @@ describe("MemoryStore", () => {
 			const found = await store.findByOwner(ownerId);
 			expect(found).toHaveLength(2);
 			expect(found.some((r) => r.scopes?.includes("read"))).toBe(true);
-			expect(found.some((r) => r.scopes?.includes("write"))).toBe(
-				true
-			);
+			expect(found.some((r) => r.scopes?.includes("write"))).toBe(true);
 		});
 
 		it("should return empty array for non-existent owner", async () => {
@@ -408,5 +425,45 @@ describe("MemoryStore", () => {
 			expect(await store.findByHash(r2.keyHash)).toBeNull();
 			expect(await store.findByOwner("bulk_delete_owner")).toHaveLength(0);
 		});
+	});
+});
+
+describe("MemoryStore audit logs", () => {
+	it("compares stored timestamps with an offset as instants", async () => {
+		const store = new MemoryStore();
+		const timestamp = "2024-06-01T01:00:00.000+02:00";
+		await store.saveLog({
+			id: "log_1",
+			action: "created",
+			keyId: "key_1",
+			ownerId: "owner_1",
+			timestamp,
+		});
+		expect(await store.countLogs({ endDate: timestamp })).toBe(1);
+		expect(await store.countLogs({ endDate: "2024-05-31T22:59:59.000Z" })).toBe(
+			0
+		);
+	});
+
+	it("filters, orders and purges audit logs like every store", async () => {
+		expect(await runAuditLogQueries(new MemoryStore())).toEqual(
+			EXPECTED_AUDIT_LOG_RESULTS
+		);
+	});
+});
+
+describe("MemoryStore copies", () => {
+	it("keeps update values from changing after the call", async () => {
+		const store = new MemoryStore();
+		await store.save({
+			id: "k1",
+			keyHash: "h1",
+			ownerId: "o1",
+			scopes: ["read"],
+		});
+		const scopes = ["read", "write"];
+		await store.update("k1", { scopes });
+		scopes.push("admin");
+		expect((await store.findById("k1"))?.scopes).toEqual(["read", "write"]);
 	});
 });

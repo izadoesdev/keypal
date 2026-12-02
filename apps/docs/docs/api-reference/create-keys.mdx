@@ -1,0 +1,150 @@
+---
+title: createKeys()
+description: "Create a keypal manager with createKeys: every option it accepts, its default, and the errors it throws for a bad length, alphabet or storage setup."
+---
+
+## Signature
+
+```typescript
+function createKeys(config?: ConfigInput): ApiKeyManager
+
+// Verify against your own table; verify returns your row type
+function createKeys<TKey extends VerifiableKey>(
+  config: Omit<ConfigInput<TKey>, "storage"> & { storage: KeyLookup<TKey> }
+): ApiKeyManager<TKey>
+```
+
+Returns an `ApiKeyManager`. `TKey` is `ApiKeyRecord` unless `storage` is a `KeyLookup` that returns your own rows. The `ApiKeyManager` type is exported for annotations; create instances with `createKeys`.
+
+## Options
+
+All options are optional.
+
+<TypeTable
+  type={{
+    prefix: {
+      type: "string",
+      description: "Prepended to every generated key, e.g. \"sk_live_\". When set, verify rejects keys that don't start with it (INVALID_FORMAT), and header extraction prefers a header whose value starts with it.",
+    },
+    length: {
+      type: "number",
+      default: "32",
+      description: "Characters in the random part of the key, not counting the prefix. Must be a positive integer.",
+    },
+    alphabet: {
+      type: "string",
+      default: "A-Z, a-z, 0-9",
+      description: "Characters the random part is drawn from. Needs 2 to 256 characters with at least 2 distinct.",
+    },
+    algorithm: {
+      type: "\"sha256\" | \"sha512\"",
+      default: "\"sha256\"",
+      description: "Hash used to store keys.",
+    },
+    salt: {
+      type: "string",
+      description: "Added to every key before hashing. Changing it invalidates every stored key.",
+    },
+    storage: {
+      type: "\"memory\" | \"redis\" | Storage | KeyLookup<TKey>",
+      default: "\"memory\"",
+      description: "Where keys live. \"redis\" needs an ioredis client in the redis option. A KeyLookup ({ findByHash, findById?, update? }) verifies keys kept in your own table; management methods then throw STORAGE_NOT_SUPPORTED.",
+    },
+    cache: {
+      type: "boolean | \"redis\" | Cache",
+      default: "false",
+      description: "Caches which key id a key hash belongs to. true is an in-memory cache, \"redis\" uses the redis client, or pass your own Cache. verify still re-reads the key by id, so it needs findById; a KeyLookup without it skips the cache.",
+    },
+    cacheTtl: {
+      type: "number",
+      default: "60",
+      description: "Cache entry lifetime in seconds.",
+    },
+    headerNames: {
+      type: "string[]",
+      default: "[\"authorization\", \"x-api-key\"]",
+      description: "Headers checked, in order, when verify is given headers.",
+    },
+    extractBearer: {
+      type: "boolean",
+      default: "true",
+      description: "Strip a leading \"Bearer \" from header values.",
+    },
+    redis: {
+      type: "RedisClient",
+      description: "ioredis client. Required for storage: \"redis\" or cache: \"redis\".",
+    },
+    revokedKeyTtl: {
+      type: "number",
+      default: "604800",
+      description: "Seconds Redis keeps a revoked or rotated key's record (7 days). 0 keeps it forever. Applies only to storage: \"redis\".",
+    },
+    autoTrackUsage: {
+      type: "boolean",
+      default: "true",
+      description: "Write lastUsedAt in the background after a successful verify. Off when the storage has no update method.",
+    },
+    usageTrackingInterval: {
+      type: "number",
+      default: "60",
+      description: "Minimum seconds between lastUsedAt writes for the same key, per manager instance. 0 writes on every verify.",
+    },
+    impliedScopes: {
+      type: "Record<string, string[]>",
+      description: "Scopes that grant other scopes in the manager's scope checks, applied transitively, e.g. { admin: [\"read\", \"write\"] }.",
+    },
+    auditLogs: {
+      type: "boolean",
+      default: "false",
+      description: "Record created, revoked, rotated, enabled and disabled actions. Needs a storage with audit-log methods.",
+    },
+    auditContext: {
+      type: "ActionContext",
+      description: "Default context merged into every audit log entry. Per-call context overrides it; metadata objects are merged.",
+    },
+  }}
+/>
+
+For what each option does in practice, see [Configuration](/getting-started/configuration).
+
+## Throws
+
+`createKeys` throws synchronously when:
+
+- `length` is not a positive integer, or `alphabet` has fewer than 2 distinct characters or more than 256 characters, or contains emoji or other characters outside the Basic Multilingual Plane (`RangeError`).
+- `storage: "redis"` or `cache: "redis"` is set without `redis`.
+- `storage: "redis"` gets a client without `pipeline`, i.e. not an ioredis client.
+
+## Examples
+
+```typescript title="Redis storage"
+import Redis from 'ioredis'
+import { createKeys } from 'keypal'
+
+const keys = createKeys({
+  prefix: 'sk_live_',
+  storage: 'redis',
+  redis: new Redis(),
+})
+```
+
+```typescript title="Verify against your own table"
+import { createKeys } from 'keypal'
+
+// `db` is your Prisma Client; `request` is the incoming Request.
+
+const keys = createKeys({
+  prefix: 'sk_',
+  storage: {
+    findByHash: (keyHash) => db.apiKey.findUnique({ where: { keyHash } }),
+    update: async (id, fields) => {
+      await db.apiKey.update({ where: { id }, data: fields })
+    },
+  },
+})
+
+const result = await keys.verify(request.headers)
+// result.record has your table's row type
+```
+
+A `KeyLookup` row needs `id` and `keyHash`, and may have `enabled`, `expiresAt` and `revokedAt`; verify applies the same checks as with built-in storage. For full adapters, see [Storage](/storage/overview) and [Custom storage](/storage/custom-storage).

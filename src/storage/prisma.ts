@@ -6,25 +6,30 @@ import type {
 } from "../types/audit-log-types";
 import type { Storage } from "../types/storage-types";
 import {
+	AdapterStore,
 	createAdapterFactory,
 	type SchemaConfig,
 } from "./adapter-factory";
-import { DEFAULT_QUERY_LIMIT, calculateLogStats } from "./utils";
+import { calculateLogStats, DEFAULT_QUERY_LIMIT } from "./utils";
 
 /**
  * Generic Prisma Client interface
  * Supports any Prisma Client instance
  */
-export interface PrismaClientLike {
+const PRISMA_RANGE = { ">=": "gte", "<=": "lte" } as const;
+
+const MAX_UPDATE_ATTEMPTS = 5;
+
+export type PrismaClientLike = {
 	// biome-ignore lint/suspicious/noExplicitAny: Support any Prisma model
 	[key: string]: any;
 	$transaction?: <R>(fn: (tx: PrismaClientLike) => Promise<R>) => Promise<R>;
-}
+};
 
 /**
  * Configuration for Prisma adapter
  */
-export interface PrismaAdapterConfig {
+export type PrismaAdapterConfig = {
 	/**
 	 * The Prisma Client instance
 	 */
@@ -51,13 +56,14 @@ export interface PrismaAdapterConfig {
 	 * @default false
 	 */
 	debugLogs?: boolean;
-}
+};
 
 /**
  * Create a Prisma storage adapter for API keys
  *
  * **Supports:**
- * - PostgreSQL, MySQL, SQLite, MongoDB, SQL Server
+ * - PostgreSQL (the owner and tag queries use JSON path and array filters
+ *   that Prisma only offers there; the tests run on PostgreSQL)
  * - Custom column names
  * - Custom model names
  * - Flattened metadata schema
@@ -77,10 +83,10 @@ export interface PrismaAdapterConfig {
  *
  * const prisma = new PrismaClient();
  * const store = createPrismaStore({ prisma, model: 'apiKey' });
- * 
+ *
  * // With custom field names
- * const store = createPrismaStore({ 
- *   prisma, 
+ * const store = createPrismaStore({
+ *   prisma,
  *   model: 'apiKey',
  *   schema: {
  *     apiKeyColumns: {
@@ -90,10 +96,10 @@ export interface PrismaAdapterConfig {
  *     }
  *   }
  * });
- * 
+ *
  * // With flattened metadata
- * const store = createPrismaStore({ 
- *   prisma, 
+ * const store = createPrismaStore({
+ *   prisma,
  *   model: 'apiKey',
  *   schema: {
  *     flattenMetadata: true,
@@ -123,26 +129,38 @@ export interface PrismaAdapterConfig {
 export function createPrismaStore(options: PrismaAdapterConfig): Storage {
 	const { prisma, auditLogModel } = options;
 	const model = prisma[options.model];
+	let compareAndSet = true;
 
 	if (!model) {
 		throw new Error(
 			`[Prisma Store] Model "${options.model}" not found in Prisma client. ` +
-				`Make sure the model name matches your schema (camelCase).`
+				"Make sure the model name matches your schema (camelCase)."
 		);
 	}
 
 	return createAdapterFactory({
-		config: {
-			adapterId: "prisma",
-			adapterName: "Prisma ORM",
-			supportsJSON: true,
-			supportsDates: true,
-			supportsBooleans: true,
-			debugLogs: options.debugLogs,
-		},
+		adapterName: "Prisma ORM",
+		supportsJSON: true,
+		debugLogs: options.debugLogs,
 		schema: options.schema,
 		adapter: (context) => {
 			const { transformApiKeyInput, transformApiKeyOutput } = context;
+			const logWhere = (query: AuditLogQuery) => {
+				const where: Record<string, unknown> = {};
+				for (const { column, operator, value } of context.auditLogFilters(
+					query
+				)) {
+					const current = where[column];
+					where[column] =
+						operator === "="
+							? value
+							: {
+									...(typeof current === "object" ? current : {}),
+									[PRISMA_RANGE[operator]]: value,
+								};
+				}
+				return where;
+			};
 
 			return {
 				async save(record: ApiKeyRecord): Promise<void> {
@@ -222,7 +240,7 @@ export function createPrismaStore(options: PrismaAdapterConfig): Storage {
 						OR: lowercasedTags.map((tag) => ({
 							[metadataCol]: {
 								path: ["tags"],
-								array_contains: tag,
+								array_contains: [tag],
 							},
 						})),
 					};
@@ -240,7 +258,7 @@ export function createPrismaStore(options: PrismaAdapterConfig): Storage {
 					return rows.map(transformApiKeyOutput);
 				},
 
-				async findByTag(tag: string, ownerId?: string): Promise<ApiKeyRecord[]> {
+				findByTag(tag: string, ownerId?: string): Promise<ApiKeyRecord[]> {
 					return this.findByTags([tag], ownerId);
 				},
 
@@ -248,44 +266,50 @@ export function createPrismaStore(options: PrismaAdapterConfig): Storage {
 					id: string,
 					fields: Partial<ApiKeyMutableFields>
 				): Promise<void> {
-					const existing = await this.findById(id);
-					if (!existing) {
-						throw new Error(`API key with id ${id} not found`);
-					}
-
-					const updated = { ...existing, ...fields };
-					const row = transformApiKeyInput(updated);
 					const idCol = context.getColumnName("apikey", "id");
-
-					if (context.schema.flattenMetadata) {
-						const updates: Record<string, unknown> = {};
-						for (const key of Object.keys(fields)) {
-							const colName = context.getColumnName("apikey", key);
-							updates[colName] = (row as Record<string, unknown>)[colName];
+					const metadataCol = context.getColumnName("apikey", "metadata");
+					// Compare-and-set on the stored JSON, so a write based on a stale
+					// read (e.g. a usage update racing a revoke) can't overwrite it.
+					for (let attempt = 0; attempt < MAX_UPDATE_ATTEMPTS; attempt++) {
+						const row = await model.findUnique({ where: { [idCol]: id } });
+						if (!row) {
+							throw new Error(`API key with id ${id} not found`);
 						}
-						await model.update({
-							where: { [idCol]: id },
-							data: updates,
-						});
-					} else {
-						const metadataCol = context.getColumnName("apikey", "metadata");
-						const metadata: Record<string, unknown> = {};
-						const mutableFields = [
-							"ownerId", "name", "description", "scopes", "resources",
-							"expiresAt", "revokedAt", "lastUsedAt", "createdAt",
-							"tags", "enabled", "rotatedTo",
-						];
-						for (const f of mutableFields) {
-							const val = (updated as Record<string, unknown>)[f];
-							if (val !== undefined) {
-								metadata[f] = val;
+						const data = context.transformApiKeyUpdate(
+							transformApiKeyOutput(row),
+							fields
+						);
+						if (context.schema.flattenMetadata || !compareAndSet) {
+							await model.update({ where: { [idCol]: id }, data });
+							return;
+						}
+						try {
+							const { count: written } = await model.updateMany({
+								where: {
+									[idCol]: id,
+									[metadataCol]: { equals: row[metadataCol] },
+								},
+								data,
+							});
+							if (written > 0) {
+								return;
 							}
+						} catch (error) {
+							// Databases without JSON filters fall back to a plain update.
+							if (
+								!(
+									error instanceof Error &&
+									error.name === "PrismaClientValidationError"
+								)
+							) {
+								throw error;
+							}
+							compareAndSet = false;
 						}
-						await model.update({
-							where: { [idCol]: id },
-							data: { [metadataCol]: metadata },
-						});
 					}
+					throw new Error(
+						`API key ${id} kept changing during update; try again`
+					);
 				},
 
 				async delete(id: string): Promise<void> {
@@ -322,117 +346,57 @@ export function createPrismaStore(options: PrismaAdapterConfig): Storage {
 					}
 				},
 
-				...(auditLogModel &&
-					context.transformAuditLogInput && {
-						async saveLog(log: AuditLog): Promise<void> {
-							const auditModel = prisma[auditLogModel];
-							if (!auditModel) {
-								throw new Error(
-									`[Prisma Store] Audit model "${auditLogModel}" not found`
-								);
-							}
-							const row = context.transformAuditLogInput!(log);
-							await auditModel.create({ data: row });
-						},
-
-						async findLogs(query: AuditLogQuery): Promise<AuditLog[]> {
-							const auditModel = prisma[auditLogModel];
-							const where: Record<string, unknown> = {};
-
-							if (query.keyId) {
-								const col = context.getColumnName("auditlog", "keyId");
-								where[col] = query.keyId;
-							}
-
-							if (query.ownerId) {
-								const col = context.getColumnName("auditlog", "ownerId");
-								where[col] = query.ownerId;
-							}
-
-							if (query.action) {
-								const col = context.getColumnName("auditlog", "action");
-								where[col] = query.action;
-							}
-
-							const rows = await auditModel.findMany({
-								where,
-								skip: query.offset ?? 0,
-								take: query.limit ?? DEFAULT_QUERY_LIMIT,
-								orderBy: {
-									[context.getColumnName("auditlog", "timestamp")]: "desc",
-								},
-							});
-
-							return rows.map(
-								(row: Record<string, unknown>) =>
-									context.transformAuditLogOutput?.(row)!
+				...(auditLogModel && {
+					async saveLog(log: AuditLog): Promise<void> {
+						const auditModel = prisma[auditLogModel];
+						if (!auditModel) {
+							throw new Error(
+								`[Prisma Store] Audit model "${auditLogModel}" not found`
 							);
-						},
+						}
+						const row = context.transformAuditLogInput(log);
+						await auditModel.create({ data: row });
+					},
 
-						async countLogs(query: AuditLogQuery): Promise<number> {
-							const auditModel = prisma[auditLogModel];
-							const where: Record<string, unknown> = {};
+					async findLogs(query: AuditLogQuery): Promise<AuditLog[]> {
+						const rows = await prisma[auditLogModel].findMany({
+							where: logWhere(query),
+							skip: query.offset ?? 0,
+							take: query.limit ?? DEFAULT_QUERY_LIMIT,
+							orderBy: {
+								[context.getColumnName("auditlog", "timestamp")]: "desc",
+							},
+						});
+						return rows.map(context.transformAuditLogOutput);
+					},
 
-							if (query.keyId) {
-								const col = context.getColumnName("auditlog", "keyId");
-								where[col] = query.keyId;
-							}
+					countLogs(query: AuditLogQuery): Promise<number> {
+						return prisma[auditLogModel].count({ where: logWhere(query) });
+					},
 
-							if (query.ownerId) {
-								const col = context.getColumnName("auditlog", "ownerId");
-								where[col] = query.ownerId;
-							}
+					async deleteLogs(query: AuditLogQuery): Promise<number> {
+						const where = logWhere(query);
+						if (Object.keys(where).length === 0) {
+							return 0;
+						}
+						const result = await prisma[auditLogModel].deleteMany({ where });
+						return result.count;
+					},
 
-							if (query.action) {
-								const col = context.getColumnName("auditlog", "action");
-								where[col] = query.action;
-							}
+					async getLogStats(ownerId: string): Promise<AuditLogStats> {
+						const auditModel = prisma[auditLogModel];
+						const col = context.getColumnName("auditlog", "ownerId");
+						const rows = await auditModel.findMany({
+							where: { [col]: ownerId },
+						});
 
-							return auditModel.count({ where });
-						},
+						const logs = rows.map((row: Record<string, unknown>) =>
+							context.transformAuditLogOutput(row)
+						);
 
-						async deleteLogs(query: AuditLogQuery): Promise<number> {
-							const auditModel = prisma[auditLogModel];
-							const where: Record<string, unknown> = {};
-
-							if (query.keyId) {
-								const col = context.getColumnName("auditlog", "keyId");
-								where[col] = query.keyId;
-							}
-
-							if (query.ownerId) {
-								const col = context.getColumnName("auditlog", "ownerId");
-								where[col] = query.ownerId;
-							}
-
-							if (query.action) {
-								const col = context.getColumnName("auditlog", "action");
-								where[col] = query.action;
-							}
-
-							if (Object.keys(where).length === 0) {
-								return 0;
-							}
-
-							const result = await auditModel.deleteMany({ where });
-							return result.count;
-						},
-
-						async getLogStats(ownerId: string): Promise<AuditLogStats> {
-							const auditModel = prisma[auditLogModel];
-							const col = context.getColumnName("auditlog", "ownerId");
-							const rows = await auditModel.findMany({
-								where: { [col]: ownerId },
-							});
-
-							const logs = rows.map(
-								(row: Record<string, unknown>) =>
-									context.transformAuditLogOutput?.(row)!
-							);
-
-							return calculateLogStats(logs);
-						},
-					}),
+						return calculateLogStats(logs);
+					},
+				}),
 			};
 		},
 	});
@@ -440,31 +404,14 @@ export function createPrismaStore(options: PrismaAdapterConfig): Storage {
 
 /**
  * Storage adapter class for Prisma ORM
- * 
+ *
  * @example
  * ```typescript
  * const store = new PrismaStore({ prisma, model: 'apiKey' });
  * ```
  */
-export class PrismaStore implements Storage {
-	private readonly storage: Storage;
-
+export class PrismaStore extends AdapterStore {
 	constructor(options: PrismaAdapterConfig) {
-		this.storage = createPrismaStore(options);
+		super(createPrismaStore(options));
 	}
-
-	save = (record: ApiKeyRecord) => this.storage.save(record);
-	findByHash = (keyHash: string) => this.storage.findByHash(keyHash);
-	findById = (id: string) => this.storage.findById(id);
-	findByOwner = (ownerId: string) => this.storage.findByOwner(ownerId);
-	findByTags = (tags: string[], ownerId?: string) => this.storage.findByTags(tags, ownerId);
-	findByTag = (tag: string, ownerId?: string) => this.storage.findByTag(tag, ownerId);
-	update = (id: string, fields: Partial<ApiKeyMutableFields>) => this.storage.update(id, fields);
-	delete = (id: string) => this.storage.delete(id);
-	deleteByOwner = (ownerId: string) => this.storage.deleteByOwner(ownerId);
-	saveLog = (log: AuditLog) => this.storage.saveLog?.(log) ?? Promise.resolve();
-	findLogs = (query: AuditLogQuery) => this.storage.findLogs?.(query) ?? Promise.resolve([]);
-	countLogs = (query: AuditLogQuery) => this.storage.countLogs?.(query) ?? Promise.resolve(0);
-	deleteLogs = (query: AuditLogQuery) => this.storage.deleteLogs?.(query) ?? Promise.resolve(0);
-	getLogStats = (ownerId: string) => this.storage.getLogStats?.(ownerId) ?? Promise.resolve({ total: 0, byAction: {}, lastActivity: null });
 }

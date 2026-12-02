@@ -1,0 +1,220 @@
+---
+import PageLayout from "blume/components/layout/PageLayout.astro";
+import data from "blume:data";
+import { DIGITS, pixelsOf, REPO } from "../components/brand";
+import SiteFooter from "../components/SiteFooter.astro";
+import SiteNav from "../components/SiteNav.astro";
+
+const { config } = data;
+const CELL = 10;
+const GAP_CELLS = 2;
+const DIGIT_WIDTH = 5;
+const glyphs = ["4", "0", "4"];
+const pixels = glyphs.flatMap((d, i) =>
+  pixelsOf(DIGITS[d] ?? [], CELL, i * (DIGIT_WIDTH + GAP_CELLS) * CELL),
+);
+const width = (glyphs.length * DIGIT_WIDTH + (glyphs.length - 1) * GAP_CELLS) * CELL;
+const height = 7 * CELL;
+
+const ways = [
+  { label: "Introduction", note: "What keypal is and how it fits", href: "/docs" },
+  { label: "Quick start", note: "From install to a verified request", href: "/docs/getting-started/quick-start" },
+  { label: "API reference", note: "Every method and option", href: "/docs/api-reference/create-keys" },
+  { label: "Report a broken link", note: "Open an issue on GitHub", href: `${REPO}/issues/new?title=Broken%20link%20on%20keypal.dev` },
+];
+---
+
+<PageLayout
+  analytics={config.analytics}
+  favicon={config.favicon}
+  fontCssVars={data.fontCssVars}
+  logo={config.logo}
+  navigation={data.navigation}
+  noindex={true}
+  page={{ title: "Page not found · keypal", route: "/404" }}
+  searchEnabled={config.search.enabled}
+  site={{ description: config.description, title: config.title }}
+  siteUrl={config.site}
+  themeMode={config.theme.mode}
+>
+  <div class="nf" data-kp-custom>
+    <SiteNav />
+    <main class="nf-main">
+      <div class="nf-scan" aria-hidden="true"></div>
+      <svg aria-label="404" class="nf-digits" role="img" viewBox={`-6 -6 ${width + 12} ${height + 12}`}>
+        <defs>
+          <filter height="100%" id="nf-grain" width="100%" x="0" y="0">
+            <feTurbulence baseFrequency="1.4" numOctaves="2" seed="3" type="fractalNoise"></feTurbulence>
+            <feColorMatrix type="saturate" values="0"></feColorMatrix>
+            <feComponentTransfer><feFuncA tableValues="0 1" type="discrete"></feFuncA></feComponentTransfer>
+            <feComposite in2="SourceGraphic" operator="in"></feComposite>
+          </filter>
+        </defs>
+        <g filter="url(#nf-grain)">
+          {pixels.map((p, i) => <rect height={CELL - 1} style={`--i:${i}`} width={CELL - 1} x={p.x} y={p.y} />)}
+        </g>
+      </svg>
+
+      <p class="nf-label">Error 404 · Not found</p>
+      <h1 class="nf-title">This key doesn't open anything.</h1>
+      <p class="nf-sub">
+        <code data-path>This page</code> moved or never existed. One of these should get you back on track.
+      </p>
+
+      <div class="nf-grid">
+        {
+          ways.map((w) => (
+            <a class="nf-cell" href={w.href} {...(w.href.startsWith("http") ? { rel: "noopener noreferrer", target: "_blank" } : {})}>
+              <span class="nf-cell-label">{w.label}</span>
+              <span class="nf-cell-note">{w.note}</span>
+              <span aria-hidden="true" class="nf-cell-arrow">→</span>
+            </a>
+          ))
+        }
+      </div>
+    </main>
+  </div>
+  <SiteFooter slot="footer" />
+</PageLayout>
+
+<style is:global>
+  /* Custom pages draw their own top bar. */
+  body:has([data-kp-custom]) > header {
+    display: none !important;
+  }
+</style>
+
+<style>
+  .nf {
+    background: var(--blume-background);
+    color: var(--blume-foreground);
+  }
+  .nf-main {
+    position: relative;
+    isolation: isolate;
+    overflow: hidden;
+    max-width: 64rem;
+    margin-inline: auto;
+    padding: 5rem 1.25rem 6rem;
+    text-align: center;
+  }
+  .nf-scan {
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    background: repeating-linear-gradient(90deg, var(--blume-border) 0 1px, transparent 1px 8px);
+    mask-image: radial-gradient(ellipse 45% 40% at 50% 28%, #000 0%, transparent 70%);
+    opacity: 0.5;
+  }
+  .nf-digits {
+    display: block;
+    margin-inline: auto;
+    width: min(26rem, 80%);
+    height: auto;
+    fill: var(--blume-muted-foreground);
+  }
+  .nf-digits rect {
+    animation: nf-in 520ms cubic-bezier(0.2, 0.7, 0.2, 1) both;
+    animation-delay: calc(var(--i) * 7ms);
+  }
+  @keyframes nf-in {
+    from {
+      opacity: 0;
+      transform: translateY(-6px);
+    }
+  }
+  .nf-digits:hover rect {
+    animation: nf-jitter 300ms steps(2) 1;
+    animation-delay: calc(var(--i) * 2ms);
+  }
+  @keyframes nf-jitter {
+    50% {
+      transform: translateX(2px);
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .nf-digits rect {
+      animation: none !important;
+    }
+  }
+  .nf-label {
+    margin-top: 2.5rem;
+    font-family: var(--blume-font-mono);
+    font-size: 0.72rem;
+    letter-spacing: 0.16em;
+    text-transform: uppercase;
+    color: var(--blume-muted-foreground);
+  }
+  .nf-title {
+    margin-top: 1rem;
+    font-family: var(--blume-font-body);
+    font-size: clamp(2rem, 4.4vw, 3.2rem);
+    font-weight: 400;
+    letter-spacing: -0.03em;
+    line-height: 1.1;
+  }
+  .nf-sub {
+    margin: 1.25rem auto 0;
+    max-width: 34rem;
+    font-size: 1.05rem;
+    line-height: 1.65;
+    color: var(--blume-muted-foreground);
+  }
+  .nf-sub code {
+    font-family: var(--blume-font-mono);
+    font-size: 0.9em;
+    color: var(--blume-foreground);
+    overflow-wrap: anywhere;
+  }
+  .nf-grid {
+    display: grid;
+    margin-top: 3.5rem;
+    border-top: 1px solid var(--blume-border);
+    border-left: 1px solid var(--blume-border);
+    text-align: left;
+  }
+  @media (min-width: 720px) {
+    .nf-grid {
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+    }
+  }
+  .nf-cell {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+    padding: 1.25rem 1.25rem 2.75rem;
+    border-right: 1px solid var(--blume-border);
+    border-bottom: 1px solid var(--blume-border);
+    transition: background-color 180ms;
+  }
+  .nf-cell:hover {
+    background: var(--blume-muted);
+  }
+  .nf-cell-label {
+    font-weight: 500;
+  }
+  .nf-cell-note {
+    font-size: 0.85rem;
+    color: var(--blume-muted-foreground);
+  }
+  .nf-cell-arrow {
+    position: absolute;
+    right: 1.25rem;
+    bottom: 1rem;
+    font-family: var(--blume-font-mono);
+    color: var(--blume-muted-foreground);
+    transition: transform 200ms, color 200ms;
+  }
+  .nf-cell:hover .nf-cell-arrow {
+    transform: translateX(4px);
+    color: var(--blume-foreground);
+  }
+</style>
+
+<script>
+  const target = document.querySelector<HTMLElement>("[data-path]");
+  if (target && location.pathname !== "/404") {
+    target.textContent = location.pathname;
+  }
+</script>

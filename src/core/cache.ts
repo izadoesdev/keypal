@@ -1,4 +1,12 @@
-import type Redis from "ioredis";
+/**
+ * The ioredis calls keypal's core makes. Pass an ioredis `Redis` instance.
+ * Typed structurally so `keypal` itself never requires ioredis to be installed.
+ */
+export type RedisClient = {
+	get(key: string): Promise<string | null>;
+	setex(key: string, seconds: number, value: string): Promise<unknown>;
+	del(...keys: string[]): Promise<number>;
+};
 
 export type Cache = {
 	get(key: string): Promise<string | null> | string | null;
@@ -87,9 +95,9 @@ export class MemoryCache implements Cache {
 }
 
 export class RedisCache implements Cache {
-	private readonly client: Redis;
+	private readonly client: RedisClient;
 
-	constructor(client: Redis) {
+	constructor(client: RedisClient) {
 		this.client = client;
 	}
 

@@ -1,0 +1,107 @@
+/* keypal: monochrome. Pure black (or white), hairline rules, Geist for prose
+   and Geist Mono for labels. */
+:root {
+	--blume-background: oklch(1 0 0);
+	--blume-foreground: oklch(0.16 0 0);
+	--blume-muted: oklch(0.965 0 0);
+	--blume-muted-foreground: oklch(0.45 0 0);
+	--blume-border: oklch(0.9 0 0);
+	--blume-code-background: oklch(0.98 0 0);
+	--blume-content-width: 44rem;
+	--kp-faint: oklch(0.5 0 0);
+	--kp-line-soft: oklch(0.93 0 0);
+}
+
+:root[data-theme="dark"] {
+	--blume-background: oklch(0 0 0);
+	--blume-foreground: oklch(0.96 0 0);
+	--blume-muted: oklch(0.13 0 0);
+	--blume-muted-foreground: oklch(0.66 0 0);
+	--blume-border: oklch(0.24 0 0);
+	--blume-code-background: oklch(0.09 0 0);
+	--kp-faint: oklch(0.6 0 0);
+	--kp-line-soft: oklch(0.19 0 0);
+}
+
+main h1 {
+	font-weight: 400;
+	letter-spacing: -0.025em;
+}
+
+.prose :where(h2, h3) {
+	font-weight: 500;
+	letter-spacing: -0.015em;
+}
+
+/* Chrome in the landing page's voice: mono, uppercase labels. */
+body > header a.rounded-full {
+	font-family: var(--blume-font-mono);
+	font-size: 0.72rem;
+	font-weight: 400;
+	letter-spacing: 0.14em;
+	text-transform: uppercase;
+}
+
+body > header {
+	border-bottom: 1px solid var(--blume-border);
+}
+
+.blume-nav-heading {
+	font-family: var(--blume-font-mono);
+	font-size: 0.7rem !important;
+	font-weight: 400 !important;
+	letter-spacing: 0.14em;
+	text-transform: uppercase;
+	color: var(--blume-muted-foreground) !important;
+}
+
+/* Header call to action: the landing page's solid, square block. */
+body > header a.bg-accent {
+	border-radius: 0;
+	padding: 0.55rem 1rem;
+	font-family: var(--blume-font-mono);
+	font-size: 0.72rem;
+	font-weight: 400;
+	letter-spacing: 0.14em;
+	text-transform: uppercase;
+	background: var(--blume-foreground);
+	color: var(--blume-background);
+}
+
+body > header a.bg-accent svg {
+	transition: transform 200ms;
+}
+
+body > header a.bg-accent:hover svg {
+	transform: translateX(2px);
+}
+
+/* Header links: an underline that grows in, like the landing tabs. */
+body > header a.rounded-full:not(.bg-accent) {
+	position: relative;
+	border-radius: 0;
+}
+
+body > header a.rounded-full:not(.bg-accent)::after {
+	content: "";
+	position: absolute;
+	left: 0.75rem;
+	right: 0.75rem;
+	bottom: 0.1rem;
+	height: 1px;
+	background: currentColor;
+	transform: scaleX(0);
+	transform-origin: left;
+	transition: transform 220ms cubic-bezier(0.2, 0.7, 0.2, 1);
+}
+
+body > header a.rounded-full:not(.bg-accent):hover::after {
+	transform: scaleX(1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+	body > header a.bg-accent svg,
+	body > header a.rounded-full:not(.bg-accent)::after {
+		transition: none;
+	}
+}

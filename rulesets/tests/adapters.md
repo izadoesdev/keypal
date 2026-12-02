@@ -30,7 +30,7 @@ This document outlines all features that must be implemented and tested for each
   - Does not return keys from other owners
   - Handles JSONB/metadata queries correctly
 
-- [ ] **updateMetadata()** - Partial metadata updates
+- [ ] **update()** - Partial field updates
   - Updates single field correctly
   - Merges with existing metadata
   - Preserves unchanged fields
@@ -219,9 +219,9 @@ This document outlines all features that must be implemented and tested for each
 
 ### Updates
 
-- [ ] updateMetadata preserves existing data
-- [ ] updateMetadata merges new data
-- [ ] updateMetadata replaces conflicting fields
+- [ ] update preserves existing data
+- [ ] update merges new data
+- [ ] update replaces conflicting fields
 - [ ] Atomic updates (no partial writes)
 
 ## Performance Characteristics

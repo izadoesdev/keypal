@@ -6,11 +6,13 @@
 
 A TypeScript library for secure API key management with cryptographic hashing, expiration, scopes, and pluggable storage.
 
+**Documentation: [keypal.dev](https://keypal.dev)** · [Quick start](https://keypal.dev/docs/getting-started/quick-start) · [Changelog](https://keypal.dev/changelog) · [Contributing](CONTRIBUTING.md)
+
 ## Features
 
 - **Secure by Default**: SHA-256/SHA-512 hashing with optional salt and timing-safe comparison
 - **Smart Key Detection**: Automatically extracts keys from `Authorization`, `x-api-key`, or custom headers
-- **Built-in Caching**: Optional in-memory or Redis caching for validated keys
+- **Built-in Caching**: Optional cache from key hash to key id; with Redis storage, the in-memory cache saves a round trip per verify
 - **Flexible Storage**: Memory, Redis, Drizzle ORM, Prisma, and Kysely adapters included
 - **Scope-based Permissions**: Fine-grained access control with resource-specific scopes
 - **Tags**: Organize and find keys by tags
@@ -27,6 +29,40 @@ npm install keypal
 bun add keypal
 ```
 
+The core has no storage dependencies. Install the client for the storage adapter you use alongside it:
+
+| Adapter | Import | Install |
+| --- | --- | --- |
+| Memory | `keypal/memory` | nothing extra |
+| Redis | `keypal/redis` (or `storage: 'redis'`) | `ioredis` |
+| Drizzle | `keypal/drizzle` | `drizzle-orm` |
+| Prisma | `keypal/prisma` | `@prisma/client` |
+| Kysely | `keypal/kysely` | `kysely` |
+
+## Verify Keys Stored in Your Own Table
+
+Already have an API keys table? Pass a lookup instead of a storage adapter. `verify` runs keypal's checks (header extraction, prefix and length, hashing, revoked/expired/disabled, usage tracking) against your rows and returns them with their own type:
+
+```typescript
+const keys = createKeys({
+  prefix: 'sk_',
+  storage: {
+    // Any row with id, keyHash, enabled, expiresAt and revokedAt works (Date or ISO string).
+    findByHash: async (keyHash) =>
+      (await db.query.apiKeys.findFirst({ where: eq(apiKeys.keyHash, keyHash) })) ?? null,
+    // Optional: lets keypal write lastUsedAt (at most once per key per usageTrackingInterval).
+    update: async (id, { lastUsedAt }) => {
+      await db.update(apiKeys).set({ lastUsedAt: new Date(lastUsedAt) }).where(eq(apiKeys.id, id))
+    },
+  },
+})
+
+const { valid, record, errorCode } = await keys.verify(request.headers)
+// record is your row type, e.g. record.organizationId
+```
+
+Creating and revoking keys stays in your code (`keys.generateKey()` and `keys.hashKey()` give you the secret and the hash to store); keypal's management methods throw `STORAGE_NOT_SUPPORTED` in this mode.
+
 ## Quick Start
 
 ```typescript
@@ -34,7 +70,6 @@ import { createKeys } from 'keypal'
 
 const keys = createKeys({
   prefix: 'sk_',
-  cache: true,
 })
 
 // Create a key
@@ -46,7 +81,7 @@ const { key, record } = await keys.create({
 // Verify from headers
 const result = await keys.verify(request.headers)
 if (result.valid) {
-  console.log('Authenticated:', result.record.metadata.ownerId)
+  console.log('Authenticated:', result.record.ownerId)
 }
 ```
 
@@ -71,7 +106,9 @@ const keys = createKeys({
   storage: 'redis',  // or custom Storage instance
   redis,             // required when storage/cache is 'redis'
   
-  // Caching
+  // Caching: maps a key's hash to its id. verify still reads the key by id
+  // every time, so a revoke or disable made anywhere applies at once. Only the
+  // in-memory cache with Redis storage saves anything (one round trip).
   cache: true,       // in-memory cache
   // cache: 'redis', // Redis cache
   cacheTtl: 60,
@@ -81,6 +118,10 @@ const keys = createKeys({
   
   // Usage tracking
   autoTrackUsage: true, // Automatically update lastUsedAt on verify
+  usageTrackingInterval: 60, // At most one lastUsedAt write per key per 60s (0 = every verify). Past 10,000 busy keys, a new key's write is skipped until a later verify finds a free slot
+
+  // Scopes that grant other scopes (applied transitively)
+  impliedScopes: { admin: ['read', 'write'] },
   
   // Audit logging (opt-in)
   auditLogs: true,  // Enable audit logging
@@ -386,6 +427,7 @@ You can also use these functions without a manager instance:
 import { 
   isExpired, 
   getExpirationTime,
+  getKeyStatus,
   extractKeyFromHeaders,
   hasApiKey,
   hasScope,
@@ -399,10 +441,17 @@ import {
 const expired = isExpired('2025-12-31T00:00:00.000Z')
 const expirationDate = getExpirationTime('2025-12-31T00:00:00.000Z') // Date | null
 
-// Extract key from headers
+// Whether a stored key may be used, for keys you look up yourself.
+// 'revoked' wins over 'expired', which wins over 'disabled'.
+// A non-empty expiry that cannot be parsed counts as expired; "" means no expiry.
+const status = getKeyStatus(row) // 'active' | 'revoked' | 'expired' | 'disabled'
+
+// Extract key from headers. With `prefix`, a header holding a key with that
+// prefix wins over an unrelated one (e.g. `Authorization: Basic ...`).
 const key = extractKeyFromHeaders(request.headers, {
-  headerNames: ['x-api-key'],
-  extractBearer: true
+  headerNames: ['authorization', 'x-api-key'],
+  extractBearer: true,
+  prefix: 'sk_'
 })
 
 // Check if headers have API key
@@ -495,7 +544,6 @@ const db = drizzle(pool, { schema: { apikey } })
 const keys = createKeys({
   prefix: 'sk_prod_',
   storage: new DrizzleStore({ db, table: apikey }),
-  cache: true,
 })
 ```
 
@@ -544,7 +592,6 @@ const prisma = new PrismaClient()
 const keys = createKeys({
   prefix: 'sk_prod_',
   storage: new PrismaStore({ prisma, model: 'apiKey' }),
-  cache: true,
 })
 ```
 
@@ -579,8 +626,7 @@ const db = new Kysely({
 
 const keys = createKeys({
   prefix: 'sk_prod_',
-  storage: new KyselyStore({ db, tableName: 'api_keys' }),
-  cache: true,
+  storage: new KyselyStore({ db, table: 'api_keys' }),
 })
 ```
 
@@ -610,7 +656,8 @@ const customStorage: Storage = {
   findByOwner: async (ownerId) => { /* ... */ },
   findByTag: async (tag, ownerId) => { /* ... */ },
   findByTags: async (tags, ownerId) => { /* ... */ },
-  updateMetadata: async (id, metadata) => { /* ... */ },
+  // Partial changes: write only the given fields, without overwriting concurrent changes to others
+  update: async (id, fields) => { /* ... */ },
   delete: async (id) => { /* ... */ },
   deleteByOwner: async (ownerId) => { /* ... */ },
 }
@@ -662,7 +709,7 @@ if (!result.valid) {
 }
 
 // Key is valid, proceed with request
-console.log('Authenticated user:', result.record.metadata.ownerId)
+console.log('Authenticated user:', result.record.ownerId)
 ```
 
 ### Handling Storage Errors
@@ -783,12 +830,11 @@ try {
 const keys = createKeys({
   prefix: 'sk_',
   storage: store,
-  cache: true,
 })
 
 // Update metadata with error handling
 try {
-  await store.updateMetadata(keyId, {
+  await store.update(keyId, {
     name: 'Updated Key',
     scopes: ['admin'],
   })
@@ -913,7 +959,7 @@ app.post('/api/keys', async (c) => {
       scopes: body.scopes,
       expiresAt: body.expiresAt,
     }, {
-      userId: record.metadata.ownerId,
+      userId: record.ownerId,
       ip: c.req.header('x-forwarded-for'),
       metadata: { action: 'api_create' },
     })
@@ -942,7 +988,8 @@ app.delete('/api/keys/:id', async (c) => {
       return c.json({ error: 'Key not found' }, 404)
     }
     
-    const isOwner = keyToRevoke.metadata.ownerId === record.metadata.ownerId
+    // Keys created without an owner share ownerId ""; don't let them own each other.
+    const isOwner = Boolean(record.ownerId) && keyToRevoke.ownerId === record.ownerId
     const isAdmin = keys.hasScope(record, 'admin')
     
     if (!isOwner && !isAdmin) {
@@ -950,7 +997,7 @@ app.delete('/api/keys/:id', async (c) => {
     }
     
     await keys.revoke(keyId, {
-      userId: record.metadata.ownerId,
+      userId: record.ownerId,
       ip: c.req.header('x-forwarded-for'),
       metadata: { via: 'api' },
     })
@@ -984,53 +1031,61 @@ app.delete('/api/keys/:id', async (c) => {
 
 3. **Use scopes**: Implement least-privilege access
 
-4. **Enable caching**: Reduce database load in production
+4. **Use HTTPS**: Always use HTTPS to prevent key interception
 
-5. **Use HTTPS**: Always use HTTPS to prevent key interception
+5. **Monitor usage**: Track `lastUsedAt` to identify unused keys
 
-6. **Monitor usage**: Track `lastUsedAt` to identify unused keys
-
-7. **Rotate keys**: Implement regular key rotation policies
+6. **Rotate keys**: Implement regular key rotation policies
    ```typescript
    // Rotate keys periodically
    const { key: newKey } = await keys.rotate(oldRecord.id)
    ```
 
-8. **Use soft revocation**: Revoked keys are kept with `revokedAt` timestamp for audit trails (Redis TTL: 7 days, Drizzle: forever)
+7. **Use soft revocation**: Revoked keys are kept with `revokedAt` timestamp for audit trails (Redis TTL: 7 days, Drizzle: forever)
 
-9. **Enable/Disable rather than revoke**: Temporarily disable keys instead of revoking them
+8. **Enable/Disable rather than revoke**: Temporarily disable keys instead of revoking them
 
 ## TypeScript Types
 
 ```typescript
-interface ApiKeyRecord {
+// Fields sit on the record itself; there is no nested metadata object.
+type ApiKeyRecord = {
   id: string
   keyHash: string
-  metadata: ApiKeyMetadata
-}
-
-interface ApiKeyMetadata {
   ownerId: string
   name?: string
   description?: string
   scopes?: string[]
-  resources?: Record<string, string[]> // Resource-specific scopes (e.g., { "project:123": ["read", "write"] })
-  tags?: string[]
-  expiresAt: string | null
+  resources?: Record<string, string[]> // e.g. { "project:123": ["read", "write"] }
+  expiresAt?: Date | string | null
   createdAt?: string
   lastUsedAt?: string
   enabled?: boolean
-  revokedAt?: string | null
+  revokedAt?: Date | string | null
   rotatedTo?: string | null
+  tags?: string[]
 }
 
-interface VerifyResult {
+// The fields verify reads. Rows from your own table must have them.
+type VerifiableKey = {
+  id: string
+  keyHash: string
+  enabled?: boolean | null
+  expiresAt?: Date | string | null
+  revokedAt?: Date | string | null
+}
+
+type VerifyResult<TKey extends VerifiableKey = ApiKeyRecord> = {
   valid: boolean
-  record?: ApiKeyRecord
+  record?: TKey
   error?: string
   errorCode?: ApiKeyErrorCode
 }
 ```
+
+## Contributing
+
+Issues and pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) for setup and the database test suites.
 
 ## License
 

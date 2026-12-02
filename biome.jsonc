@@ -1,12 +1,12 @@
 {
   "$schema": "./node_modules/@biomejs/biome/configuration_schema.json",
-  "extends": [
-    "ultracite",
-    "ultracite/core"
-  ],
+  "extends": ["ultracite", "ultracite/core"],
   "files": {
     "includes": [
-      "!benchmark.ts"
+      "!benchmark.ts",
+      // The docs site is a separate Blume app; biome misreads .astro templates
+      // (it removes imports only the markup uses).
+      "!apps/docs"
     ]
   },
   "formatter": {

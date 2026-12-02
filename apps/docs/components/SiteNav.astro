@@ -31,6 +31,7 @@ const tabs = [
 			{stats && <span class="kp-nav-stars">★ {formatStars(stats.stars)}</span>}
 		</a>
 	</nav>
+	<a class="kp-nav-docs" href="/docs">Docs</a>
 	<a class="kp-nav-cta" href="/docs/getting-started/quick-start">Get started <span aria-hidden="true">↗</span></a>
 </header>
 
@@ -40,7 +41,7 @@ const tabs = [
 		top: 0;
 		z-index: 30;
 		display: grid;
-		grid-template-columns: 1fr auto;
+		grid-template-columns: 1fr auto auto;
 		height: 3.5rem;
 		background: color-mix(in oklch, var(--blume-background) 92%, transparent);
 		backdrop-filter: blur(10px);
@@ -71,6 +72,22 @@ const tabs = [
 	}
 	.kp-nav-tabs {
 		display: none;
+	}
+	.kp-nav-docs {
+		display: flex;
+		align-items: center;
+		padding-inline: 1.1rem;
+		border-left: 1px solid var(--blume-border);
+		font-family: var(--blume-font-mono);
+		font-size: 0.75rem;
+		letter-spacing: 0.14em;
+		text-transform: uppercase;
+		color: var(--blume-muted-foreground);
+	}
+	@media (min-width: 1024px) {
+		.kp-nav-docs {
+			display: none;
+		}
 	}
 	@media (min-width: 1024px) {
 		.kp-nav-tabs {

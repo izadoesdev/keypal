@@ -1,6 +1,6 @@
 ---
 title: Prisma
-description: Store keys in PostgreSQL through Prisma
+description: "Store API keys in PostgreSQL through Prisma: the model to add to your schema, field mapping, the audit log model, and how concurrent updates are handled."
 ---
 
 `PrismaStore` keeps keys in a model in your Prisma schema, through the Prisma Client your app already has. Use it with PostgreSQL: its owner and tag queries use Prisma's PostgreSQL JSON filters (`path: ['ownerId']`, `array_contains`), and keypal tests it only on PostgreSQL. For MySQL, MariaDB or SQLite, use [Drizzle](/storage/drizzle) or [Kysely](/storage/kysely).

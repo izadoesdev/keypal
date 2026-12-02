@@ -1,6 +1,6 @@
 ---
 title: Caching
-description: What the key cache saves and what it doesn't
+description: "What keypal's key cache stores, why verify still reads every key from storage, and the one setup where turning the cache on saves a round trip."
 ---
 
 The cache remembers which key id a key hash belongs to. `verify` still reads the key by id on every call, so a key revoked or disabled on any server stops working at once, never after the cache expires.

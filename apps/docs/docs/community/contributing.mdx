@@ -1,6 +1,6 @@
 ---
 title: Contributing
-description: Set up the repository, run the tests against real databases, and send a pull request.
+description: "Set up the keypal repository, run the unit tests and the Redis and Postgres suites locally, and send a pull request that keeps every key working."
 ---
 
 keypal is MIT licensed and developed in the open on [GitHub](https://github.com/izadoesdev/keypal). Bug reports, fixes, docs edits, and new storage adapters are all welcome.
@@ -54,7 +54,7 @@ Each Postgres suite also reads `DATABASE_URL` if you'd rather use your own serve
 
 - Keep key generation and hashing byte-for-byte compatible. `src/core/compat.test.ts` pins hashes from earlier releases; if it fails, existing users' keys would stop verifying.
 - Add a test that fails without your change. Storage changes belong in the shared contracts in `src/storage/store-contract.ts`, so every adapter is held to them.
-- Run `bunx tsc --noEmit -p tsconfig.json` and `bunx ultracite check` before you push. The pre-commit hook formats staged files for you.
+- Run `bun run typecheck` and `bunx ultracite check` before you push. The pre-commit hook formats staged files for you.
 - Update the docs in `apps/docs/docs` when behavior changes. Run them locally with `cd apps/docs && bun install && bun run dev`.
 
 ## Pull requests
@@ -63,4 +63,4 @@ Write the PR description for someone who hasn't read the code: what changed, why
 
 ## Releases
 
-Releases are published to npm from GitHub Actions with provenance. Each GitHub release appears in the [changelog](https://keypal.dev/changelog).
+Releases are published to npm from GitHub Actions with provenance. Each GitHub release appears in the changelog at keypal.dev/changelog.

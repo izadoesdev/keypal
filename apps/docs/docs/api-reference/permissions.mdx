@@ -1,6 +1,6 @@
 ---
 title: Permissions
-description: Check a key's scopes, resource scopes and expiry
+description: "Check a key's scopes with hasScope, hasAnyScope and hasAllScopes, including per-resource scopes, implied scopes and the checkResource helpers."
 ---
 
 These methods take a record (anything with `scopes` and `resources`, such as `result.record` from `verify`) and return a `boolean`. They don't check revocation, expiry or `enabled`; `verify` does that.

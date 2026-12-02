@@ -1,6 +1,6 @@
 ---
 title: Redis
-description: Store keys in Redis with ioredis
+description: "Store API keys in Redis with ioredis: the key layout keypal uses, how revoked keys expire, why updates can't undo a revoke, and what isn't supported."
 ---
 
 The Redis store keeps keys in Redis through an [ioredis](https://github.com/redis/ioredis) client, so every server running your app sees the same keys. Revoked keys expire on their own.

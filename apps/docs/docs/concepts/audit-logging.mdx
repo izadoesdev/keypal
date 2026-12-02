@@ -1,6 +1,6 @@
 ---
 title: Audit logging
-description: Record who created, revoked, rotated, enabled, or disabled each key, and query the history.
+description: "Record who created, revoked, rotated, enabled or disabled each API key, which storage adapters keep the log, and how to query or prune the history."
 ---
 
 With audit logging on, keypal writes a log entry each time a key is created, revoked, rotated, enabled, or disabled. Use it to answer "who revoked this key, and why?" Verifications are not logged; `lastUsedAt` on the key covers usage.

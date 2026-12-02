@@ -1,6 +1,6 @@
 ---
 title: Overview
-description: Where keypal keeps API keys, and how to choose an adapter
+description: "Where keypal keeps your API keys: compare the Redis, Drizzle, Kysely, Prisma and memory adapters, what each needs installed, and how to choose."
 ---
 
 keypal keeps keys in a storage adapter. Without a `storage` option it uses memory, which loses every key when the process exits. For anything real, pick Redis or one of the SQL adapters.

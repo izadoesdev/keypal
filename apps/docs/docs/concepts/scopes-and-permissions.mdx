@@ -1,6 +1,6 @@
 ---
 title: Scopes and permissions
-description: Limit what a key may do with scopes, and let broad scopes grant narrower ones.
+description: "Limit what each API key may do with scopes, check them on every request, and let a broad scope keep granting the narrower ones you split out of it."
 ---
 
 A scope is a string naming something a key may do, such as `'read'` or `'deploy:production'`. You choose the names. keypal stores them on the key and gives you checks to run after `verify` succeeds.

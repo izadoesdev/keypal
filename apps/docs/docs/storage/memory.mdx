@@ -1,6 +1,6 @@
 ---
 title: Memory
-description: The default in-process store, for tests and local development
+description: "keypal's default in-process store, which keeps keys in memory for tests and local development and loses them when the process exits."
 ---
 
 Memory storage keeps keys in `Map`s inside the process. It is the default: with no `storage` option, keypal uses it. It needs no setup and no dependencies.

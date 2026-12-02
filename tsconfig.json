@@ -1,8 +1,6 @@
 {
   "compilerOptions": {
-    "lib": [
-      "ESNext"
-    ],
+    "lib": ["ESNext"],
     "target": "ES2022",
     "module": "es2022",
     "moduleDetection": "force",
@@ -21,5 +19,6 @@
     "noUnusedParameters": false,
     "noPropertyAccessFromIndexSignature": false,
     "strictNullChecks": true
-  }
+  },
+  "exclude": ["node_modules", "dist", "apps"]
 }

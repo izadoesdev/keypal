@@ -1,6 +1,6 @@
 ---
 title: Audit logs
-description: Query, count, delete and summarize audit log entries
+description: "Query, count, delete and summarize keypal's audit log entries, with the filters each method takes and the errors it throws when logging is off."
 ---
 
 These methods need `auditLogs: true` and a storage with audit-log methods. Memory and Redis storage have them; the Drizzle and Kysely adapters have them when given `auditLogTable`, and Prisma when given `auditLogModel`. For setup, see [Audit logging](/concepts/audit-logging).

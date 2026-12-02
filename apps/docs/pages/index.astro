@@ -359,27 +359,17 @@ const adapters = [
 </style>
 
 <style>
+  /* Aliases for the site tokens in theme.css, so light and dark follow the docs. */
   .kp {
-    --kp-bg: oklch(0 0 0);
-    --kp-fg: oklch(0.97 0 0);
-    --kp-dim: oklch(0.68 0 0);
-    --kp-faint: oklch(0.45 0 0);
-    --kp-line: oklch(0.24 0 0);
-    --kp-line-soft: oklch(0.19 0 0);
-    --kp-panel: oklch(0.09 0 0);
+    --kp-bg: var(--blume-background);
+    --kp-fg: var(--blume-foreground);
+    --kp-dim: var(--blume-muted-foreground);
+    --kp-line: var(--blume-border);
+    --kp-panel: var(--blume-code-background);
     background: var(--kp-bg);
     color: var(--kp-fg);
     font-family: var(--blume-font-body);
     min-height: 100vh;
-  }
-  :global(:root[data-theme="light"]) .kp {
-    --kp-bg: oklch(1 0 0);
-    --kp-fg: oklch(0.16 0 0);
-    --kp-dim: oklch(0.42 0 0);
-    --kp-faint: oklch(0.6 0 0);
-    --kp-line: oklch(0.88 0 0);
-    --kp-line-soft: oklch(0.93 0 0);
-    --kp-panel: oklch(0.975 0 0);
   }
   .kp-mono,
   .kp-label-line,

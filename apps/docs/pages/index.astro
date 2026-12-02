@@ -3,7 +3,7 @@ import CodeBlock from "blume/components/content/CodeBlock.astro";
 import PageLayout from "blume/components/layout/PageLayout.astro";
 import data from "blume:data";
 import { NPM, REPO } from "../components/brand";
-import { formatStars, getRepoStats } from "../components/github";
+import { formatCount, formatStars, getRepoStats } from "../components/github";
 import PixelKey from "../components/PixelKey.astro";
 import SiteFooter from "../components/SiteFooter.astro";
 import SiteNav from "../components/SiteNav.astro";
@@ -334,7 +334,9 @@ const adapters = [
         <section class="kp-block kp-end">
           <p class="kp-end-line">Ship API keys you'd trust in production, this afternoon.</p>
           <div class="kp-end-stats kp-mono">
-            <span>MIT licensed</span><span>1 dependency</span><span>Node · Bun · Deno</span>
+            {stats?.weeklyDownloads != null && <span>{formatCount(stats.weeklyDownloads)} / week</span>}
+            {stats && <span>★ {formatStars(stats.stars)} stars</span>}
+            <span>MIT licensed</span><span>1 dependency</span>
           </div>
           <div class="kp-ctas kp-ctas-center">
             <a class="kp-btn kp-btn-solid" href="/docs/getting-started/quick-start">Get Started</a>
